@@ -1,8 +1,8 @@
 {
   "name": "mcp-server-bexio",
-  "version": "0.5.0",
+  "version": "0.1.0",
   "mcpName": "io.github.borgels/mcp-server-bexio",
-  "description": "Unofficial MCP server for the Bexio API.",
+  "description": "Unofficial MCP server for the bexio API: contacts, invoices, quotes, orders, supplier bills, items, projects, time, accounting and files.",
   "type": "module",
   "main": "./dist/transports/stdio.js",
   "exports": {
@@ -38,9 +38,13 @@
   "keywords": [
     "mcp",
     "model-context-protocol",
-    "bexio"
+    "bexio",
+    "accounting",
+    "bookkeeping",
+    "invoices",
+    "switzerland"
   ],
-  "author": "",
+  "author": "Borgels",
   "license": "FSL-1.1-ALv2",
   "engines": {
     "node": ">=22"
