@@ -202,11 +202,56 @@ describe('bills from suppliers', () => {
   it('changes a draft bill with a full update from the bill as it is', async () => {
     const { result, text, writes } = await call('update_bill_draft', { billId: g(1), vendorRef: 'R-78' });
     expect(result.isError, text).toBeUndefined();
-    expect(writes()[0]).toMatchObject({
-      method: 'PUT',
-      path: `/4.0/purchase/bills/${g(1)}`,
-      body: { supplier_id: 21, vendor_ref: 'R-78', line_items: [{ position: 0, amount: 99.95 }], discounts: [], attachment_ids: [] },
+    expect(writes()[0]).toMatchObject({ method: 'PUT', path: `/4.0/purchase/bills/${g(1)}` });
+    // Every field bexio requires on a full update, and the line that stays keeps its id.
+    expect(writes()[0]?.body).toEqual({
+      supplier_id: 21,
+      vendor_ref: 'R-78',
+      contact_partner_id: 7,
+      bill_date: '2026-02-01',
+      due_date: '2026-03-01',
+      manual_amount: false,
+      amount_calc: 99.95,
+      currency_code: 'CHF',
+      item_net: false,
+      split_into_line_items: false,
+      attachment_ids: [],
+      address: { lastname_company: 'Muster AG', type: 'COMPANY' },
+      line_items: [{ id: g(50), position: 0, amount: 99.95 }],
+      discounts: [],
     });
+  });
+
+  it('works the amount out again when the lines of a draft bill are replaced', async () => {
+    const { result, text, writes } = await call('update_bill_draft', { billId: g(1), lines: [{ amount: '60.05' }, { amount: '40.00', title: 'Fracht' }] });
+    expect(result.isError, text).toBeUndefined();
+    expect(writes()[0]?.body).toMatchObject({
+      manual_amount: false,
+      amount_calc: 100.05,
+      split_into_line_items: true,
+      line_items: [{ position: 0, amount: 60.05 }, { position: 1, amount: 40, title: 'Fracht' }],
+    });
+    expect((writes()[0]?.body as { line_items: object[] }).line_items[0]).not.toHaveProperty('id');
+  });
+
+  it('asks for the total when the amounts on the lines are without tax', async () => {
+    const created = await call('create_bill', {
+      supplierId: 21,
+      billDate: '2026-02-01',
+      dueDate: '2026-03-01',
+      currencyCode: 'CHF',
+      amountsIncludeTax: false,
+      lines: [{ amount: '100.00' }],
+    });
+    expect(created.result.isError).toBe(true);
+    expect(created.text).toContain('total');
+    expect(created.writes()).toHaveLength(0);
+    const changed = await call('update_bill_draft', { billId: g(1), amountsIncludeTax: false });
+    expect(changed.result.isError).toBe(true);
+    expect(changed.writes()).toHaveLength(0);
+    const withTotal = await call('update_bill_draft', { billId: g(1), amountsIncludeTax: false, total: '108.10' });
+    expect(withTotal.result.isError, withTotal.text).toBeUndefined();
+    expect(withTotal.writes()[0]?.body).toMatchObject({ item_net: true, manual_amount: true, amount_man: 108.1 });
   });
 
   it('registers a payment made outside bexio as MANUAL, in the bill’s currency, naming no receiver', async () => {

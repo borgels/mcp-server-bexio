@@ -12,7 +12,7 @@ import {
   uuidPath,
   type Json,
 } from './resources.js';
-import { amountNumber, amountString, toRappen } from './values.js';
+import { amountNumber, amountString, fromRappen, toRappen } from './values.js';
 
 /**
  * Changes in the bexio API: the everyday work of a bookkeeper, a salesperson
@@ -729,6 +729,8 @@ export function manualEntryRefusal(input: Record<string, unknown>): string | und
     if (lines.length < 2) return 'A compound entry needs at least two lines.';
     if (lines.some(line => !line.debitAccountId === !line.creditAccountId)) return 'Every line of a compound entry has either a debit or a credit account, not both.';
     if (lines.some(line => toRappen(line.amount) <= 0)) return 'Every amount must be more than 0.';
+    const currencies = new Set(lines.map(line => `${line.currencyId ?? ''}:${line.currencyFactor ?? ''}`));
+    if (currencies.size > 1) return 'Every line of a compound entry has the same currency and exchange rate, so the lines can be balanced.';
     const debit = lines.filter(line => line.debitAccountId).reduce((sum, line) => sum + toRappen(line.amount), 0);
     const credit = lines.filter(line => line.creditAccountId).reduce((sum, line) => sum + toRappen(line.amount), 0);
     return debit === credit ? undefined : 'The debit lines and the credit lines must add up to the same amount.';
@@ -794,12 +796,27 @@ function requireBillStatus(bill: Json, allowed: readonly string[], action: strin
   }
 }
 
+/** A sum in Rappen as the number a bill's amount takes, proven exact. */
+function billAmount(rappen: number): number {
+  return amountNumber(fromRappen(rappen));
+}
+
+/** An amount bexio returned on a bill (a number with at most two decimals) in Rappen. */
+function returnedRappen(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.round(value * 100) : 0;
+}
+
+const NET_NEEDS_TOTAL =
+  "Refused: when the amounts on the lines are without tax, give the bill's total with tax (total); this server does not work out the tax. Nothing was changed.";
+
 export async function createBill(
   client: UpstreamClient,
   input: BillInput & { supplierId: number; billDate: string; dueDate: string; currencyCode: string; lines: BillLineInput[] },
 ): Promise<Json> {
-  const responsible = input.responsibleUserId ?? (await currentUserId(client));
   const manual = input.total !== undefined;
+  // Net lines do not add up to the bill's amount (which includes tax), so the total is asked for.
+  if (input.amountsIncludeTax === false && !manual) throw new Error(NET_NEEDS_TOTAL);
+  const responsible = input.responsibleUserId ?? (await currentUserId(client));
   const lineTotal = input.lines.reduce((sum, line) => sum + toRappen(line.amount), 0);
   const body = compact({
     supplier_id: input.supplierId,
@@ -810,7 +827,7 @@ export async function createBill(
     due_date: input.dueDate,
     manual_amount: manual,
     amount_man: manual ? amountNumber(input.total as string) : undefined,
-    amount_calc: manual ? undefined : lineTotal / 100,
+    amount_calc: manual ? undefined : billAmount(lineTotal),
     currency_code: input.currencyCode,
     exchange_rate: input.exchangeRate,
     base_currency_amount: input.baseCurrencyAmount === undefined ? undefined : amountNumber(input.baseCurrencyAmount),
@@ -838,6 +855,7 @@ const BILL_KEPT = [
   'exchange_rate',
   'base_currency_amount',
   'item_net',
+  'split_into_line_items',
   'purchase_order_id',
   'attachment_ids',
   'address',
@@ -854,15 +872,36 @@ export async function updateBillDraft(client: UpstreamClient, input: BillInput &
   }
   const kept: Json = {};
   for (const key of BILL_KEPT) if (bill[key] !== undefined && bill[key] !== null) kept[key] = bill[key];
+  // Lines and discounts that stay keep their id, so bexio changes them instead of making new ones.
   const lines = Array.isArray(bill.line_items)
-    ? (bill.line_items as Json[]).map(line => compact({ position: line.position, amount: line.amount, title: line.title, tax_id: line.tax_id, booking_account_id: line.booking_account_id }))
+    ? (bill.line_items as Json[]).map(line =>
+        compact({ id: line.id, position: line.position, amount: line.amount, title: line.title, tax_id: line.tax_id, booking_account_id: line.booking_account_id }),
+      )
     : [];
-  const discounts = Array.isArray(bill.discounts) ? (bill.discounts as Json[]).map(entry => compact({ position: entry.position, amount: entry.amount })) : [];
+  const discounts = Array.isArray(bill.discounts) ? (bill.discounts as Json[]).map(entry => compact({ id: entry.id, position: entry.position, amount: entry.amount })) : [];
   const newLines = fields.lines ? billLines(fields.lines) : undefined;
+  const finalLines = newLines ?? lines;
   const manual = fields.total !== undefined ? true : fields.lines !== undefined ? false : undefined;
+  const finalManual = manual ?? bill.manual_amount === true;
+  const finalNet = fields.amountsIncludeTax !== undefined ? !fields.amountsIncludeTax : bill.item_net === true;
+  // The bill's amount is worked out from the lines only when it is not given; that needs lines with tax and no
+  // discounts, and it is worked out again whenever the lines or their kind change.
+  let amountCalc: number | undefined;
+  if (!finalManual && (newLines !== undefined || fields.amountsIncludeTax !== undefined)) {
+    if (finalNet) throw new Error(NET_NEEDS_TOTAL);
+    if (discounts.length > 0) {
+      throw new Error("Refused: the bill has discounts, so give the bill's total (total). Nothing was changed.");
+    }
+    amountCalc = billAmount(
+      newLines !== undefined
+        ? (fields.lines as BillLineInput[]).reduce((sum, line) => sum + toRappen(line.amount), 0)
+        : lines.reduce((sum, line) => sum + returnedRappen(line.amount), 0),
+    );
+  }
   const body = {
     ...kept,
-    line_items: newLines ?? lines,
+    split_into_line_items: finalLines.length > 1 || discounts.length > 0,
+    line_items: finalLines,
     discounts,
     attachment_ids: fields.attachmentIds ?? kept.attachment_ids ?? [],
     ...(fields.supplierId !== undefined ? { address: await supplierAddress(client, fields.supplierId) } : {}),
@@ -879,7 +918,7 @@ export async function updateBillDraft(client: UpstreamClient, input: BillInput &
       item_net: fields.amountsIncludeTax === undefined ? undefined : !fields.amountsIncludeTax,
       manual_amount: manual,
       amount_man: fields.total === undefined ? undefined : amountNumber(fields.total),
-      amount_calc: newLines && manual === false ? (fields.lines as BillLineInput[]).reduce((sum, line) => sum + toRappen(line.amount), 0) / 100 : undefined,
+      amount_calc: amountCalc,
     }),
   };
   const changed = Object.keys(fields).filter(key => (fields as Record<string, unknown>)[key] !== undefined);

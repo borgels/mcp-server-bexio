@@ -61,23 +61,25 @@ Every change to an existing record reads it first and checks its status: an issu
 
 **Not in bexio's API:** credit notes ("No, currently Credit Notes are not available", bexio API FAQ). An issued invoice is corrected in bexio itself.
 
-**Not covered yet** (issues in this repository): the lines (positions) of an existing document, reverting or canceling an issued invoice, deliveries, expenses, purchase orders, outgoing payments by IBAN or QR (they order a payment and name a receiver, and stay outside this server), bank payments, notes and tasks, project milestones and work packages, files on manual entries, PDFs and file downloads, and the payroll API (employees, absences, paystubs).
+**Not covered yet** (issues in this repository): the lines (positions) of an existing document, reverting or canceling an issued invoice, deliveries, expenses, purchase orders, outgoing payments by IBAN or QR (they order a payment and name a receiver, and stay outside this server), bank payments, notes and tasks, project milestones and work packages, files on manual entries, PDFs and file downloads, the payroll API (employees, absences, paystubs), deleting a time entry, deleting a reminder or marking it unsent, additional addresses and contact persons on a contact, and copying a document.
 
 ## Access to bexio
 
 The server uses bexio's OAuth 2.0 / OpenID Connect authorization code flow ([bexio's documentation](https://docs.bexio.com), "Authentication"):
 
 1. The integrator creates an app at [developer.bexio.com](https://developer.bexio.com) with an allowed redirect URL. bexio recommends a separate app (client id and secret) for production. The client id and secret are kept in the host's secret store or the server environment, never in a repository.
-2. A person in the company signs in to bexio and gives the app access, with the scopes `openid offline_access` and the scopes the tools need: `contact_edit`, `kb_invoice_edit`, `kb_offer_edit`, `kb_order_edit`, `kb_bill_show`, `article_edit`, `project_edit`, `monitoring_edit`, `accounting`, `bank_account_show`, `file` and `general` (write scopes include read access). A connection with fewer scopes works for the tools those scopes cover; the others answer with HTTP 403.
+2. A person in the company signs in to bexio and gives the app access, with the scopes `openid offline_access` and the scopes the tools need: `contact_edit`, `kb_invoice_edit`, `kb_offer_edit`, `kb_order_edit`, `article_edit`, `project_edit`, `monitoring_edit`, `accounting`, `bank_account_show`, `file` and `general` (write scopes include read access). A connection with fewer scopes works for the tools those scopes cover; the others answer with HTTP 403.
 3. The host keeps the refresh token from that.
 
 bexio applies both the scopes and the rights of the person who connected: a tool can do only what that person may do in bexio. The purchase API (bills) is available only to companies that use bexio's purchase module.
+
+A sending tool always uses the e-mail address the contact has in bexio. A contact's address can itself be changed with `bexio_update_contact`, and that change is logged like any other; a host that wants a check between the two sees both in its log.
 
 The server exchanges the refresh token for an access token at `auth.bexio.com` (with the client id and secret in the form body). **bexio hands out a new refresh token at every renewal**, and the docs ask apps to use the new one. The server uses it at once and gives it to the host (`onRefreshToken` on the gateway), or writes it back to `BEXIO_REFRESH_TOKEN_FILE`. The offline session closes when it is not renewed within a year. A personal access token (60 days, for personal use only) is not a way to give a service access.
 
 ### bexio's terms for integrators
 
-bexio does not restrict API access, and no partnership is needed to start. But bexio's General Terms and Conditions Marketplace (section 4.4) say: when a business model built on the API connects at least five bexio accounts, the operator must send a self-declaration to `marketplace@bexio.com`; otherwise bexio may restrict the API or charge a reasonable fee. **Duks must therefore declare itself to bexio when five bexio accounts are connected** (and before the fifth if possible). The terms say nothing about AI.
+bexio does not restrict API access, and no partnership is needed to start. But bexio's General Terms and Conditions Marketplace (section 4.4) say: when a business model built on the API connects at least five bexio accounts, the operator must send a self-declaration to `marketplace@bexio.com`; otherwise bexio may restrict the API or charge a reasonable fee. **The operator of a service built on this server must therefore send that self-declaration when five bexio accounts are connected** (and before the fifth if possible). The terms say nothing about AI.
 
 ## Data
 
