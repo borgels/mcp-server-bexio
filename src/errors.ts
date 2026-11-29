@@ -51,7 +51,7 @@ const BASE_PATTERNS: readonly RegExp[] = [
   headerPattern('x-api-key'),
   // Any scheme word (Bearer, Basic, Token, ...) followed by the credentials.
   /["']?authorization["']?\s*[:=]\s*["']?(?:[a-z][\w-]*\s+)?[^"',\s}]+/gi,
-  /(apiKey|BEXIO_API_KEY|api_key|access_token)["']?\s*[:=]\s*["']?[^"',\s}]+/gi,
+  /(refreshToken|refresh_token|BEXIO_REFRESH_TOKEN|clientSecret|client_secret|BEXIO_CLIENT_SECRET|apiKey|BEXIO_API_KEY|access_token|api_key|password)["']?\s*[:=]\s*["']?[^"',\s}]+/gi,
 ];
 
 /**
@@ -62,7 +62,21 @@ const BASE_PATTERNS: readonly RegExp[] = [
  * runs several tenants in one process never mixes their keys, and a tenant's
  * key is released with its instance. There is no process-wide registry.
  */
+/**
+ * The URL-encoded form of a value. encodeURIComponent throws on a lone
+ * surrogate (text that is not valid UTF-16); such a value is encoded as its
+ * well-formed copy instead, so registering a secret never throws.
+ */
+function uriForm(value: string): string {
+  try {
+    return encodeURIComponent(value);
+  } catch {
+    return encodeURIComponent(value.replace(/[\uD800-\uDFFF]/g, '\uFFFD'));
+  }
+}
+
 export class SecretRedactor {
+  private readonly values = new Set<string>();
   private readonly secrets = new Set<string>();
   private readonly fragments = new Set<string>();
   private readonly patterns: RegExp[] = [...BASE_PATTERNS];
@@ -72,12 +86,28 @@ export class SecretRedactor {
     if (!value || value.length < MIN_SECRET_LENGTH) {
       return this;
     }
-    for (const form of new Set([value, encodeURIComponent(value), JSON.stringify(value).slice(1, -1)])) {
+    this.values.add(value);
+    for (const form of new Set([value, uriForm(value), JSON.stringify(value).slice(1, -1)])) {
       this.secrets.add(form);
       for (let i = 0; i + FRAGMENT_LENGTH <= form.length; i += 1) {
         this.fragments.add(form.slice(i, i + FRAGMENT_LENGTH));
       }
     }
+    return this;
+  }
+
+  /**
+   * Stop redacting a value that is no longer a secret of this instance (an
+   * access token that was replaced). The other secrets, and their pieces,
+   * stay.
+   */
+  removeSecret(value: string): this {
+    if (!this.values.delete(value)) return this;
+    const remaining = [...this.values];
+    this.values.clear();
+    this.secrets.clear();
+    this.fragments.clear();
+    for (const secret of remaining) this.addSecret(secret);
     return this;
   }
 
@@ -157,12 +187,17 @@ function applyPatterns(value: string, patterns: readonly RegExp[]): string {
   );
 }
 
-/** Our own guidance per HTTP status. Replace or extend with the vendor's documented statuses. */
+/** Our own guidance per HTTP status. Nothing of the response body (bexio's problem details) is used. */
 const STATUS_HINTS: Record<number, string> = {
-  401: 'The API key was rejected (invalid or expired). The server operator must renew BEXIO_API_KEY.',
-  403: 'The API key has no access to this resource. Retrying will not help.',
-  404: 'The object was not found, or the API key has no access to it. Check the ids.',
-  429: 'The upstream API is throttling requests. Wait and retry later.',
+  400: 'bexio refused the input (a field missing or a value bexio does not accept). Check the ids, dates and amounts. Nothing was changed.',
+  401: "bexio did not accept the app's access, also after a new access token. A person with access to the company connects it to the app again.",
+  403: 'bexio refused access: the person who connected the company may not do this in bexio, or the connection does not cover it (scope). Retrying will not help.',
+  404: 'The object was not found in this company. Check the ids.',
+  409: 'bexio refused the change because the object was changed in the meantime. Read it again and retry. Nothing was changed.',
+  415: 'bexio did not accept the type of what was sent. Nothing was changed.',
+  422: 'bexio refused the input as invalid (a required field, a status that does not allow it, or a value bexio does not accept). Check the ids, dates and amounts. Nothing was changed.',
+  429: 'bexio is throttling requests for this company. Wait and retry later.',
+  503: 'bexio is not available right now. Retry later.',
 };
 
 /**
@@ -194,6 +229,7 @@ export class BexioHttpError extends Error {
  * header in front when it has one.
  */
 export const REQUEST_ID_HEADERS: readonly string[] = [
+  'bexio-correlation-id',
   'x-request-id',
   'request-id',
   'x-correlation-id',
@@ -242,8 +278,28 @@ export interface FailureMetadata {
 }
 
 /**
- * A redirect the upstream API answered with, refused by the client. The message is our own (method and status,
- * never the Location, which is the vendor's text); the status and request id are kept for failureMetadata.
+ * The token endpoint refused the app's credentials (HTTP 400 or 401): our own text, nothing of the answer. It keeps
+ * the status and the token service's request id (only in the form such ids have).
+ */
+export class BexioTokenError extends Error {
+  readonly status: number;
+  /** The token service's own id for the request, when a response header gives one as a UUID or hex id. */
+  readonly requestId?: string;
+  constructor(status: number, requestId?: string) {
+    super(
+      `bexio refused the app's access (HTTP ${status}). The access may have been withdrawn or have expired; ` +
+        'a person with access to the company connects it to the app again.',
+    );
+    this.name = 'BexioTokenError';
+    this.status = status;
+    this.requestId = vendorRequestId(requestId);
+  }
+}
+
+/**
+ * A redirect from the upstream API that the client refused to follow. The API answered with this 3xx status, so it
+ * is an HTTP failure of the vendor's and carries the status and request id like an HTTP error. The message is our own
+ * (never the Location, which is the vendor's text).
  */
 export class UpstreamRedirectError extends Error {
   readonly status: number;
@@ -263,18 +319,20 @@ export class UpstreamRedirectError extends Error {
  * refused, gives its status and request id.
  */
 export function failureMetadata(error: unknown): FailureMetadata | undefined {
-  if (!(error instanceof BexioHttpError) && !(error instanceof UpstreamRedirectError)) return undefined;
+  const fromUpstream =
+    error instanceof BexioHttpError || error instanceof BexioTokenError || error instanceof UpstreamRedirectError;
+  if (!fromUpstream) return undefined;
   const status = error.status;
   if (!Number.isInteger(status) || status < 100 || status > 599) return undefined;
   const requestId = vendorRequestId(error.requestId);
   return requestId === undefined ? { httpStatus: status } : { httpStatus: status, requestId };
 }
 
-/** The whole text of an HTTP error: status, our hint, and a parsed Retry-After in seconds. */
+/** The whole text of an HTTP error: status, our hint and a parsed Retry-After in seconds. */
 export function httpErrorMessage(status: number, retryAfter?: string): string {
   const retryMs = parseRetryAfterMs(retryAfter);
   return [
-    `Bexio API request failed with HTTP ${status}`,
+    `bexio API request failed with HTTP ${status}`,
     Object.hasOwn(STATUS_HINTS, status) ? STATUS_HINTS[status] : undefined,
     retryMs === undefined ? undefined : `retry-after=${Math.ceil(retryMs / 1000)}s`,
   ]
@@ -354,12 +412,12 @@ export function redactDeep(value: unknown, redactor?: SecretRedactor, depth = 0)
  */
 export function nestedFailureText(error: unknown): string {
   if (error instanceof BexioHttpError) {
-    return `Bexio API request failed with HTTP ${error.status}`;
+    return `bexio API request failed with HTTP ${error.status}`;
   }
   if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
-    return 'Bexio API request timed out.';
+    return 'bexio API request timed out.';
   }
-  return 'Bexio API request failed.';
+  return 'bexio API request failed.';
 }
 
 /** Keys whose value is a failure context: anything inside that carries an error or a message is a failure. */
@@ -374,8 +432,8 @@ function failureEntry(value: unknown): { status?: number; message: string } {
   const status =
     typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>).status : undefined;
   return typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599
-    ? { status, message: `Bexio API request failed with HTTP ${status}` }
-    : { message: 'Bexio API request failed.' };
+    ? { status, message: `bexio API request failed with HTTP ${status}` }
+    : { message: 'bexio API request failed.' };
 }
 
 /** A failure list: every element (an object with any fields, a text, a list) becomes a failureEntry. */
@@ -420,8 +478,8 @@ export function nestedFailuresAsStatus(value: unknown, depth = 0, context = fals
   const present = (field: string) => Object.hasOwn(record, field) && record[field] !== null && record[field] !== undefined;
   if (failedStatus || present('error') || (context && FAILURE_FIELDS.some(present))) {
     return failedStatus
-      ? { status, error: `Bexio API request failed with HTTP ${status}` }
-      : { error: 'Bexio API request failed.' };
+      ? { status, error: `bexio API request failed with HTTP ${status}` }
+      : { error: 'bexio API request failed.' };
   }
   return Object.fromEntries(
     Object.entries(record).map(([key, entry]) => [

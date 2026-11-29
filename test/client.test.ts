@@ -1,7 +1,8 @@
 import { createServer as createHttpServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { API_KEY_HEADER, BexioClient } from '../src/bexio/client.js';
+import { API_KEY_HEADER, BexioClient, BexioTokenError, readOnlyClient, type BexioClientOptions } from '../src/bexio/client.js';
+import { accessTokenFor, CLIENT_ID, CLIENT_SECRET, TOKEN_URL, rotatedFor, withToken } from './helpers.js';
 import { BexioHttpError, parseRetryAfterMs, redactSecrets, SecretRedactor } from '../src/errors.js';
 import { USER_AGENT } from '../src/version.js';
 
@@ -11,7 +12,23 @@ afterEach(() => {
   process.env = { ...originalEnv };
 });
 
-const BASE = 'https://api.vendor.test/v1';
+const BASE = 'https://api.bexio.com';
+
+/**
+ * A client in the shape the error, retry and redirect tests were written in
+ * (`accessToken`): the key becomes the refresh token, and the fetch answers
+ * the token endpoint itself, so the test's stub sees only API requests.
+ */
+function pc(options: Record<string, unknown> & { accessToken?: string }) {
+  const { accessToken, fetchImpl, ...rest } = options;
+  return new BexioClient({
+    clientId: CLIENT_ID,
+    clientSecret: CLIENT_SECRET,
+    refreshToken: accessToken,
+    fetchImpl: withToken(fetchImpl ?? fetch),
+    ...rest,
+  } as BexioClientOptions);
+}
 
 type Handler = (url: string, init?: RequestInit) => Response | unknown | Promise<Response | unknown>;
 
@@ -42,52 +59,162 @@ function headersOf(init?: RequestInit): Record<string, string> {
 const noSleep = vi.fn(async (_ms: number) => undefined);
 
 function makeClient(fetchImpl: typeof fetch, extra: Partial<ConstructorParameters<typeof BexioClient>[0]> = {}) {
-  return new BexioClient({ apiKey: 'k', baseUrl: BASE, fetchImpl, sleep: noSleep, ...extra });
+  return pc({ accessToken: 'k', baseUrl: BASE, fetchImpl, sleep: noSleep, ...extra });
 }
 
+const A = '/2.0';
+
 describe('BexioClient', () => {
-  it('sends the API key and User-Agent headers and never follows redirects', async () => {
+  it('sends the access token as Bearer with the User-Agent, and never follows redirects', async () => {
     let seenUrl = '';
     let seenInit: RequestInit | undefined;
     const fetchImpl = makeFetch((url, init) => {
       seenUrl = url;
       seenInit = init;
-      return { id: '1' };
+      return [];
     });
 
-    await new BexioClient({ apiKey: 'secret-key', baseUrl: `${BASE}/`, fetchImpl }).get('/items/1', { q: 'x' });
+    await pc({ accessToken: 'refresh-token-0001', baseUrl: `${BASE}/`, fetchImpl }).get(`${A}/article`, { order_by: 'id_desc' });
 
-    expect(seenUrl).toBe(`${BASE}/items/1?q=x`);
-    expect(headersOf(seenInit)[API_KEY_HEADER]).toBe('secret-key');
+    expect(seenUrl).toBe(`${BASE}${A}/article?order_by=id_desc`);
+    expect(headersOf(seenInit)[API_KEY_HEADER]).toBe(`Bearer ${accessTokenFor('refresh-token-0001')}`);
     expect(headersOf(seenInit)['User-Agent']).toBe(USER_AGENT);
+    expect(JSON.stringify(seenInit)).not.toContain('refresh-token-0001');
     expect(seenInit?.redirect).toBe('manual');
   });
 
-  it('throws before sending anything when the API key or base URL is missing', async () => {
-    const fetchImpl = makeFetch(() => ({}));
-    delete process.env.BEXIO_API_KEY;
-    delete process.env.BEXIO_BASE_URL;
+  it('joins a list in the query with commas', () => {
+    const url = new URL(pc({ accessToken: 'k' }).buildUrl(`${A}/kb_invoice`, { fields: ['a', 'b'], limit: 1 }));
+    expect(url.searchParams.get('fields')).toBe('a,b');
+    expect(url.searchParams.get('limit')).toBe('1');
+  });
 
-    await expect(new BexioClient({ baseUrl: BASE, fetchImpl }).get('/x')).rejects.toThrow('BEXIO_API_KEY');
-    await expect(new BexioClient({ apiKey: 'k', fetchImpl }).get('/x')).rejects.toThrow('BEXIO_BASE_URL');
+  it('throws before sending anything when a credential is missing, and uses the documented hosts by default', async () => {
+    const fetchImpl = makeFetch(() => ({}));
+    for (const name of Object.keys(process.env)) if (name.startsWith('BEXIO_')) delete process.env[name];
+    const full = { clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, refreshToken: 'k', fetchImpl };
+
+    await expect(new BexioClient({ ...full, clientId: undefined }).get(`${A}/article`)).rejects.toThrow('BEXIO_CLIENT_ID');
+    await expect(new BexioClient({ ...full, clientSecret: undefined }).get(`${A}/article`)).rejects.toThrow('BEXIO_CLIENT_SECRET');
+    await expect(new BexioClient({ ...full, refreshToken: undefined }).get(`${A}/article`)).rejects.toThrow('BEXIO_REFRESH_TOKEN');
     expect(fetchImpl).not.toHaveBeenCalled();
+    expect(new BexioClient(full).baseUrl).toBe('https://api.bexio.com');
+  });
+
+  it('pins the tokens to the bexio hosts', () => {
+    delete process.env.BEXIO_ALLOW_CUSTOM_BASE_URL;
+    expect(() => pc({ accessToken: 'k', baseUrl: 'https://api.bexio.com' })).not.toThrow();
+    expect(() => pc({ accessToken: 'k', baseUrl: 'https://api.bexio.com.evil.test' })).toThrow(/must be on/);
+    expect(() => pc({ accessToken: 'k', baseUrl: 'https://evil.test' })).toThrow(/must be on/);
+    expect(() => pc({ accessToken: 'k', tokenUrl: 'https://auth.bexio.com.evil.test/realms/bexio/protocol/openid-connect/token' })).toThrow(/must be on/);
+    expect(() => pc({ accessToken: 'k', tokenUrl: 'https://evil.test/token' })).toThrow(/must be on/);
+    expect(() => pc({ accessToken: 'k', tokenUrl: 'https://api.bexio.com/token' })).toThrow(/must be on/);
+  });
+
+  it('sends only the writes on its fixed list: never accounts, taxes, users, settings, bank payments, a cancel or a delete with history', async () => {
+    const fetchImpl = makeFetch(() => jsonResponse({ id: 1 }, 200));
+    const client = makeClient(fetchImpl);
+    const refused: Array<() => Promise<unknown>> = [
+      () => client.post(`${A}/accounts`, {}),
+      () => client.post(`${A}/accounts/search`, {}),
+      () => client.delete('/3.0/taxes/1'),
+      () => client.post('/3.0/currencies', {}),
+      () => client.post('/3.0/fictional_users', {}),
+      () => client.post('/4.0/banking/payments', {}),
+      () => client.put('/4.0/banking/payments/1', {}),
+      () => client.post(`${A}/kb_invoice/1/cancel`, {}),
+      () => client.post(`${A}/kb_invoice/1/revert_issue`, {}),
+      () => client.delete(`${A}/kb_invoice/1/payment/2`),
+      () => client.delete(`${A}/contact/1`),
+      () => client.delete(`${A}/article/1`),
+      () => client.delete('/3.0/accounting/manual_entries/1'),
+      () => client.put('/3.0/accounting/manual_entries/1', {}),
+      () => client.delete('/3.0/files/1'),
+      () => client.put('/4.0/purchase/bills/00000000-0000-4000-8000-000000000001/bookings/DRAFT', {}),
+      () => client.post(`${A}/kb_invoice/RE-1`, {}),
+      () => client.post(`${A}/contact/_bulk_create`, {}),
+    ];
+    for (const call of refused) await expect(call()).rejects.toThrow('Refused');
+    expect(fetchImpl).not.toHaveBeenCalled();
+    await expect(client.post(`${A}/kb_invoice`, {})).resolves.toEqual({ id: 1 });
+    await expect(client.post(`${A}/kb_invoice/7/issue`, {})).resolves.toEqual({ id: 1 });
+    await expect(client.delete(`${A}/kb_invoice/7`)).resolves.toEqual({ id: 1 });
+    await expect(client.put('/4.0/purchase/bills/00000000-0000-4000-8000-000000000001/bookings/BOOKED', {})).resolves.toEqual({ id: 1 });
+    await expect(client.postFile('/3.0/files', new Uint8Array([1]), 'a.pdf', 'application/pdf')).resolves.toEqual({ id: 1 });
+  });
+
+  it('allows a search only on the search endpoints, and a read-only view only reads and searches', async () => {
+    const fetchImpl = makeFetch(() => jsonResponse([], 200));
+    const client = makeClient(fetchImpl);
+    await expect(client.search(`${A}/accounts/search`, [])).rejects.toThrow('Refused');
+    await expect(client.search(`${A}/kb_invoice`, [])).rejects.toThrow('Refused');
+    expect(fetchImpl).not.toHaveBeenCalled();
+    await expect(client.search(`${A}/contact/search`, [{ field: 'name_1', value: 'x', criteria: 'like' }])).resolves.toEqual([]);
+    const view = readOnlyClient(client, 'bexio_list_contacts');
+    await expect(view.post(`${A}/contact`, {})).rejects.toThrow(/Read-only tool/);
+    await expect(view.delete(`${A}/kb_invoice/1`)).rejects.toThrow(/Read-only tool/);
+    await expect(view.postFile('/3.0/files', new Uint8Array([1]), 'a.pdf', 'application/pdf')).rejects.toThrow(/Read-only tool/);
+  });
+
+  it('never sends bank details, a receiver or an ordered payment, at any depth of a write body', async () => {
+    const fetchImpl = makeFetch(() => jsonResponse({}, 200));
+    const client = makeClient(fetchImpl);
+    await expect(client.post(`${A}/contact`, { name_1: 'x', iban: 'CH00' })).rejects.toThrow('bank details');
+    await expect(client.post('/4.0/purchase/bills', { line_items: [], payment: { type: 'IBAN' } })).rejects.toThrow('bank details');
+    await expect(client.post('/4.0/purchase/bills', { address: { nested: [{ receiver_iban: 'CH00' }] } })).rejects.toThrow('bank details');
+    await expect(client.post('/4.0/purchase/outgoing-payments', { payment_type: 'IBAN', bill_id: 'x' })).rejects.toThrow('MANUAL');
+    await expect(client.post('/4.0/purchase/outgoing-payments', { payment_type: 'QR' })).rejects.toThrow('MANUAL');
+    await expect(client.post('/4.0/purchase/outgoing-payments', { payment_type: 'MANUAL', receiver_name: 'x' })).rejects.toThrow('receiver');
+    expect(fetchImpl).not.toHaveBeenCalled();
+    await expect(client.post('/4.0/purchase/outgoing-payments', { payment_type: 'MANUAL', amount: 1 })).resolves.toEqual({});
+  });
+
+  it('never sends a write again: not after a 429, a 5xx or a network error', async () => {
+    const throttled = makeFetch(() => jsonResponse({}, 429, { 'retry-after': '0' }));
+    await expect(makeClient(throttled).post(`${A}/kb_invoice`, {})).rejects.toThrow('HTTP 429');
+    expect(throttled).toHaveBeenCalledTimes(1);
+    const failing = makeFetch(() => jsonResponse({}, 503));
+    await expect(makeClient(failing).post(`${A}/kb_invoice`, {})).rejects.toThrow('HTTP 503');
+    expect(failing).toHaveBeenCalledTimes(1);
+    const offline = vi.fn(async () => {
+      throw new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } });
+    });
+    await expect(makeClient(withToken(offline) as typeof fetch).post(`${A}/kb_invoice`, {})).rejects.toThrow('Network error');
+    expect(offline).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a search like a read', async () => {
+    let calls = 0;
+    const fetchImpl = makeFetch(() => {
+      calls += 1;
+      return calls === 1 ? jsonResponse({}, 503) : jsonResponse([], 200);
+    });
+    await expect(makeClient(fetchImpl).search(`${A}/kb_invoice/search`, [])).resolves.toEqual([]);
+    expect(calls).toBe(2);
+  });
+
+  it('refuses a file larger than 10 MB before sending it, and sends a file as multipart', async () => {
+    const fetchImpl = makeFetch(() => [{ id: 1 }]);
+    await expect(makeClient(fetchImpl).postFile('/3.0/files', new Uint8Array(10 * 1024 * 1024 + 1), 'a.pdf', 'application/pdf')).rejects.toThrow('at most');
+    expect(fetchImpl).not.toHaveBeenCalled();
+    await makeClient(fetchImpl).postFile('/3.0/files', new Uint8Array([37, 80]), 'beleg.pdf', 'application/pdf');
+    const init = (fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1];
+    expect(init.body).toBeInstanceOf(FormData);
+    expect(((init.body as FormData).get('file') as File).name).toBe('beleg.pdf');
+    expect(headersOf(init)['Content-Type']).toBeUndefined();
   });
 
   it('refuses unsafe base URLs without echoing credentials', () => {
-    expect(() => new BexioClient({ apiKey: 'k', baseUrl: 'http://api.vendor.test' })).toThrow('https://');
-    expect(() => new BexioClient({ apiKey: 'k', baseUrl: 'not a url' })).toThrow('not a valid URL');
-    expect(() => new BexioClient({ apiKey: 'k', baseUrl: 'http://127.0.0.1:8080/api' })).not.toThrow();
-    expect(() => new BexioClient({ apiKey: 'k', baseUrl: 'http://localhost:8080/api' })).not.toThrow();
-    expect(() => new BexioClient({ apiKey: 'k', baseUrl: 'http://[::1]:8080/api' })).not.toThrow();
+    expect(() => pc({ accessToken: 'k', baseUrl: 'http://api.vendor.test' })).toThrow('https://');
+    expect(() => pc({ accessToken: 'k', baseUrl: 'not a url' })).toThrow('not a valid URL');
+    expect(() => pc({ accessToken: 'k', baseUrl: 'http://127.0.0.1:8080/api' })).not.toThrow();
+    expect(() => pc({ accessToken: 'k', baseUrl: 'http://localhost:8080/api' })).not.toThrow();
+    expect(() => pc({ accessToken: 'k', baseUrl: 'http://[::1]:8080/api' })).not.toThrow();
 
-    for (const baseUrl of [
-      'https://user:hunter2@api.vendor.test/v1',
-      'https://api.vendor.test/v1?x=1',
-      'https://api.vendor.test/v1#frag',
-    ]) {
+    for (const baseUrl of ['https://user:hunter2@api.vendor.test/v1', 'https://api.bexio.com?x=1', 'https://api.bexio.com#frag']) {
       let message = '';
       try {
-        new BexioClient({ apiKey: 'k', baseUrl });
+        pc({ accessToken: 'k', baseUrl });
       } catch (error) {
         message = (error as Error).message;
       }
@@ -98,25 +225,29 @@ describe('BexioClient', () => {
 
   it('validates numeric environment variables and options instead of producing NaN', () => {
     process.env.BEXIO_TIMEOUT_MS = '30s';
-    expect(() => new BexioClient({ apiKey: 'k' })).toThrow('BEXIO_TIMEOUT_MS');
+    expect(() => pc({ accessToken: 'k' })).toThrow('BEXIO_TIMEOUT_MS');
     process.env.BEXIO_TIMEOUT_MS = '3000000000';
-    expect(() => new BexioClient({ apiKey: 'k' })).toThrow('BEXIO_TIMEOUT_MS');
+    expect(() => pc({ accessToken: 'k' })).toThrow('BEXIO_TIMEOUT_MS');
     delete process.env.BEXIO_TIMEOUT_MS;
     process.env.BEXIO_MAX_CONCURRENCY = 'many';
-    expect(() => new BexioClient({ apiKey: 'k' })).toThrow('BEXIO_MAX_CONCURRENCY');
+    expect(() => pc({ accessToken: 'k' })).toThrow('BEXIO_MAX_CONCURRENCY');
+    process.env.BEXIO_MAX_CONCURRENCY = '11';
+    expect(() => pc({ accessToken: 'k' })).toThrow('BEXIO_MAX_CONCURRENCY');
     delete process.env.BEXIO_MAX_CONCURRENCY;
     process.env.BEXIO_MAX_RESPONSE_BYTES = '10MB';
-    expect(() => new BexioClient({ apiKey: 'k' })).toThrow('BEXIO_MAX_RESPONSE_BYTES');
+    expect(() => pc({ accessToken: 'k' })).toThrow('BEXIO_MAX_RESPONSE_BYTES');
     delete process.env.BEXIO_MAX_RESPONSE_BYTES;
     process.env.BEXIO_ALLOW_CUSTOM_BASE_URL = 'perhaps';
-    expect(() => new BexioClient({ apiKey: 'k', baseUrl: BASE })).toThrow('BEXIO_ALLOW_CUSTOM_BASE_URL');
+    expect(() => pc({ accessToken: 'k', baseUrl: BASE })).toThrow('BEXIO_ALLOW_CUSTOM_BASE_URL');
+    delete process.env.BEXIO_ALLOW_CUSTOM_BASE_URL;
 
-    expect(() => new BexioClient({ apiKey: 'k', maxConcurrency: 0 })).toThrow('maxConcurrency');
-    expect(() => new BexioClient({ apiKey: 'k', maxConcurrency: Number.NaN })).toThrow('maxConcurrency');
-    expect(() => new BexioClient({ apiKey: 'k', timeoutMs: 2 ** 31 })).toThrow('timeoutMs');
-    expect(() => new BexioClient({ apiKey: 'k', maxAttempts: 0 })).toThrow('maxAttempts');
+    expect(() => pc({ accessToken: 'k', maxConcurrency: 0 })).toThrow('maxConcurrency');
+    expect(() => pc({ accessToken: 'k', maxConcurrency: Number.NaN })).toThrow('maxConcurrency');
+    expect(() => pc({ accessToken: 'k', timeoutMs: 2 ** 31 })).toThrow('timeoutMs');
+    expect(() => pc({ accessToken: 'k', maxAttempts: 0 })).toThrow('maxAttempts');
   });
 });
+
 
 describe('error handling', () => {
   it('gives the status and our own hint, never the vendor body or code', async () => {
@@ -126,7 +257,7 @@ describe('error handling', () => {
     expect(error).toBeInstanceOf(BexioHttpError);
     expect((error as BexioHttpError).status).toBe(401);
     expect((error as Error).message).toContain('HTTP 401');
-    expect((error as Error).message).toContain('BEXIO_API_KEY');
+    expect((error as Error).message).toContain('connects it to the app again');
     expect((error as Error).message).not.toContain('Unrecognized key');
     expect((error as Error).message).not.toContain('invalid_key');
   });
@@ -137,7 +268,7 @@ describe('error handling', () => {
     const error = (await makeClient(fetchImpl, { maxAttempts: 1 })
       .get('/x')
       .catch((e: unknown) => e)) as BexioHttpError;
-    expect(error.message).toBe('Bexio API request failed with HTTP 502');
+    expect(error.message).toBe('bexio API request failed with HTTP 502');
   });
 
   it('reads at most 64 KB of an error body', async () => {
@@ -162,34 +293,34 @@ describe('error handling', () => {
     expect(error.message.length).toBeLessThan(700);
   });
 
-  it('redacts the configured API key wherever it appears, before truncating', async () => {
-    const apiKey = 'live-key-0123456789abcdef';
+  it('redacts the configured access token wherever it appears, before truncating', async () => {
+    const accessToken = 'live-key-0123456789abcdef'; // gitleaks:allow (a test value, not a key)
     const respond = (body: string, type = 'text/plain') =>
-      new BexioClient({
-        apiKey,
+      pc({
+        accessToken,
         baseUrl: BASE,
         fetchImpl: makeFetch(() => new Response(body, { status: 400, headers: { 'content-type': type } })),
       });
 
-    const echoed = (await respond(`proxy error: ${apiKey} and ${encodeURIComponent(apiKey)}`)
+    const echoed = (await respond(`proxy error: ${accessToken} and ${encodeURIComponent(accessToken)}`)
       .get('/x')
       .catch((e: unknown) => e)) as BexioHttpError;
-    expect(echoed.message).not.toContain(apiKey);
+    expect(echoed.message).not.toContain(accessToken);
     expect(echoed.message).not.toContain('proxy error');
 
-    const boundary = (await respond(`${'x'.repeat(490)}${apiKey}`)
+    const boundary = (await respond(`${'x'.repeat(490)}${accessToken}`)
       .get('/x')
       .catch((e: unknown) => e)) as BexioHttpError;
-    expect(boundary.message).not.toContain(apiKey.slice(0, 6));
+    expect(boundary.message).not.toContain(accessToken.slice(0, 6));
 
-    const nested = (await respond(JSON.stringify({ message: 'bad', nested: { echo: apiKey } }), 'application/json')
+    const nested = (await respond(JSON.stringify({ message: 'bad', nested: { echo: accessToken } }), 'application/json')
       .get('/x')
       .catch((e: unknown) => e)) as BexioHttpError;
-    expect(JSON.stringify(nested)).not.toContain(apiKey);
+    expect(JSON.stringify(nested)).not.toContain(accessToken);
 
     expect(redactSecrets('X-API-KEY: abc123')).not.toContain('abc123');
     expect(redactSecrets('Authorization: Bearer abc123')).not.toContain('abc123');
-    expect(redactSecrets('BEXIO_API_KEY=abc123')).not.toContain('abc123');
+    expect(redactSecrets('BEXIO_ACCESS_TOKEN=abc123')).not.toContain('abc123');
   });
 
   it('redacts the configured key header by name', () => {
@@ -218,9 +349,9 @@ describe('error handling', () => {
   it('keeps query strings out of error URLs', async () => {
     const fetchImpl = makeFetch(() => jsonResponse({}, 400));
     const error = (await makeClient(fetchImpl)
-      .get('/items', { cursor: 'secret-cursor' })
+      .get('/v1/12345/contacts', { cursor: 'secret-cursor' })
       .catch((e: unknown) => e)) as BexioHttpError;
-    expect(error.url).toBe(`${BASE}/items`);
+    expect(error.url).toBe(`${BASE}/v1/12345/contacts`);
     expect(error.message).not.toContain('secret-cursor');
   });
 
@@ -243,7 +374,7 @@ describe('error handling', () => {
     const message = await makeClient(fetchImpl, { maxAttempts: 1 })
       .get('/x')
       .catch((e: Error) => e.message);
-    expect(message).toMatch(/Network error calling the Bexio API \(GET\) \(ENOTFOUND\)\./);
+    expect(message).toMatch(/Network error calling the bexio API \(GET\) \(ENOTFOUND\)\./);
     expect(message).not.toMatch(/odd|getaddrinfo/);
   });
 
@@ -279,13 +410,13 @@ describe('redirects', () => {
       () => new Response(null, { status: 302, headers: { location: 'https://other.vendor.test/v1/items?t=1' } }),
     );
     const message = await makeClient(fetchImpl)
-      .get('/items')
+      .get(`${A}/Contacts`)
       .catch((e: Error) => e.message);
     expect(message).toContain('redirect (HTTP 302) for GET');
     expect(message).toContain('BEXIO_BASE_URL');
     // The Location is the vendor's text: never quoted.
     expect(message).not.toContain('other.vendor.test');
-    await expect(makeClient(fetchImpl).post('/items', {})).rejects.toThrow(/redirect/);
+    await expect(makeClient(fetchImpl).post(`${A}/contact`, {})).rejects.toThrow(/redirect/);
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(fetchImpl.mock.calls.every(([url]) => !String(url).includes('other.vendor.test'))).toBe(true);
   });
@@ -345,17 +476,19 @@ describe('retries and concurrency', () => {
     expect(permanent).toHaveBeenCalledTimes(1);
   });
 
-  it('never retries POST or PATCH', async () => {
+  it('never retries POST, PUT or DELETE', async () => {
     const fetchImpl = makeFetch(() => jsonResponse({}, 503));
     const client = makeClient(fetchImpl);
-    await expect(client.post('/x', {})).rejects.toBeInstanceOf(BexioHttpError);
-    await expect(client.patch('/x', {})).rejects.toBeInstanceOf(BexioHttpError);
-    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    await expect(client.post(`${A}/contact`, {})).rejects.toBeInstanceOf(BexioHttpError);
+    await expect(client.post(`${A}/contact/7`, {})).rejects.toBeInstanceOf(BexioHttpError);
+    await expect(client.put('/4.0/purchase/bills/00000000-0000-4000-8000-000000000001', {})).rejects.toBeInstanceOf(BexioHttpError);
+    await expect(client.delete(`${A}/kb_offer/7`)).rejects.toBeInstanceOf(BexioHttpError);
+    expect(fetchImpl).toHaveBeenCalledTimes(4);
 
     const failing = makeFetch(() => {
       throw new TypeError('fetch failed', { cause: Object.assign(new Error('reset'), { code: 'ECONNRESET' }) });
     });
-    await expect(makeClient(failing).post('/x', {})).rejects.toThrow('Network error');
+    await expect(makeClient(failing).post(`${A}/contact`, {})).rejects.toThrow('Network error');
     expect(failing).toHaveBeenCalledTimes(1);
   });
 
@@ -413,19 +546,19 @@ describe('against a local upstream (real sockets)', () => {
     const seen: Array<{ url?: string; key?: string }> = [];
     const base = await startUpstream((req, res) => {
       seen.push({ url: req.url, key: req.headers[API_KEY_HEADER.toLowerCase()] as string | undefined });
-      if (req.url === '/v1/items/1') {
+      if (req.url === '/v1/contacts/1') {
         res.writeHead(200, { 'content-type': 'application/json' }).end('{"id":"1"}');
         return;
       }
-      res.writeHead(302, { location: `${base}/items/1` }).end();
+      res.writeHead(302, { location: `${base}/contacts/1` }).end();
     });
-    const client = new BexioClient({ apiKey: 'local-key-123456', baseUrl: base });
+    const client = pc({ accessToken: 'local-key-123456', baseUrl: base });
 
-    await expect(client.get('/items/1')).resolves.toEqual({ id: '1' });
+    await expect(client.get('/contacts/1')).resolves.toEqual({ id: '1' });
     await expect(client.get('/moved')).rejects.toThrow('redirects are not followed');
     expect(seen).toEqual([
-      { url: '/v1/items/1', key: 'local-key-123456' },
-      { url: '/v1/moved', key: 'local-key-123456' },
+      { url: '/v1/contacts/1', key: `Bearer ${accessTokenFor('local-key-123456')}` },
+      { url: '/v1/moved', key: `Bearer ${accessTokenFor('local-key-123456')}` },
     ]);
   });
 
@@ -433,8 +566,196 @@ describe('against a local upstream (real sockets)', () => {
     const base = await startUpstream(() => {
       // never answers
     });
-    const client = new BexioClient({ apiKey: 'k', baseUrl: base, timeoutMs: 100, maxAttempts: 1 });
+    const client = pc({ accessToken: 'k', baseUrl: base, timeoutMs: 100, maxAttempts: 1 });
     await expect(client.get('/slow')).rejects.toThrow(/timed out after 100 ms/);
     upstream?.closeAllConnections();
+  });
+});
+
+describe('OAuth with the refresh token', () => {
+  const REFRESH = 'refresh-token-0123456789'; // gitleaks:allow (a test value, not a token)
+  const tokenAnswer = (access: string, extra: Record<string, unknown> = {}) =>
+    jsonResponse({ access_token: access, expires_in: 3600, token_type: 'Bearer', ...extra }, 200);
+
+  /** A fetch that answers the token endpoint from `tokens` in turn and the API from `api`. */
+  function oauthFetch(tokens: Array<() => Response>, api: Handler = () => ({ data: [] })) {
+    const tokenCalls: Array<{ url: string; init?: RequestInit }> = [];
+    const apiCalls: Array<{ url: string; auth?: string }> = [];
+    const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url === TOKEN_URL) {
+        tokenCalls.push({ url, init });
+        const next = tokens[Math.min(tokenCalls.length - 1, tokens.length - 1)];
+        return next ? next() : jsonResponse({}, 500);
+      }
+      apiCalls.push({ url, auth: headersOf(init)[API_KEY_HEADER] });
+      const result = await api(url, init);
+      return result instanceof Response ? result : jsonResponse(result, 200);
+    }) as unknown as typeof fetch;
+    return { fetchImpl, tokenCalls, apiCalls };
+  }
+
+  function client(fetchImpl: typeof fetch, extra: Partial<BexioClientOptions> = {}) {
+    return new BexioClient({
+        clientId: CLIENT_ID,
+      clientSecret: CLIENT_SECRET,
+      refreshToken: REFRESH,
+      baseUrl: BASE,
+      fetchImpl,
+      sleep: noSleep,
+      ...extra,
+    });
+  }
+
+  it('posts the refresh token form-encoded to the token endpoint with the client id and secret in the body, as documented', async () => {
+    const { fetchImpl, tokenCalls, apiCalls } = oauthFetch([() => tokenAnswer('access-token-aaaaaaaaaaaa')]);
+    const c = client(fetchImpl);
+    await c.get(`${A}/article`);
+    expect(tokenCalls).toHaveLength(1);
+    const init = tokenCalls[0]?.init;
+    expect(init?.method).toBe('POST');
+    expect(headersOf(init)['Content-Type']).toBe('application/x-www-form-urlencoded');
+    expect(Object.fromEntries(new URLSearchParams(String(init?.body)))).toEqual({
+      grant_type: 'refresh_token',
+      refresh_token: REFRESH,
+      client_id: CLIENT_ID,
+      client_secret: CLIENT_SECRET,
+    });
+    expect(init?.redirect).toBe('manual');
+    expect(apiCalls[0]?.auth).toBe('Bearer access-token-aaaaaaaaaaaa');
+    expect(c.redactor.redact(`${CLIENT_SECRET} ${REFRESH}`)).not.toMatch(/cs-Wq9v|refresh-token-0123/);
+  });
+
+  it('refreshes with the token bexio rotated to, and tells the host', async () => {
+    const seen: string[] = [];
+    const { fetchImpl, apiCalls } = oauthFetch([() => tokenAnswer('access-token-aaaaaaaaaaaa', { refresh_token: rotatedFor(REFRESH) })], () => []);
+    await client(fetchImpl, { onRefreshToken: token => void seen.push(token) }).get('/3.0/users/me');
+    expect(apiCalls[0]?.url).toBe(`${BASE}/3.0/users/me`);
+    expect(seen).toEqual([rotatedFor(REFRESH)]);
+  });
+
+  it('keeps the access token for its lifetime, renews it a minute early, and renews once for parallel calls', async () => {
+    let now = 1_000_000;
+    const { fetchImpl, tokenCalls, apiCalls } = oauthFetch([
+      () => tokenAnswer('access-token-first-000000'),
+      () => tokenAnswer('access-token-second-00000'),
+    ]);
+    const c = client(fetchImpl, { now: () => now });
+    await Promise.all([c.get('/a'), c.get('/b'), c.get('/c')]);
+    expect(tokenCalls).toHaveLength(1);
+    now += 3_600_000 - 61_000;
+    await c.get('/d');
+    expect(tokenCalls).toHaveLength(1);
+    now += 2_000;
+    await c.get('/e');
+    expect(tokenCalls).toHaveLength(2);
+    expect(apiCalls.map(call => call.auth)).toEqual([
+      'Bearer access-token-first-000000',
+      'Bearer access-token-first-000000',
+      'Bearer access-token-first-000000',
+      'Bearer access-token-first-000000',
+      'Bearer access-token-second-00000',
+    ]);
+  });
+
+  it('renews the access token once on a 401 and sends again; a second 401 is an error', async () => {
+    let unauthorised = 1;
+    const { fetchImpl, tokenCalls, apiCalls } = oauthFetch(
+      [() => tokenAnswer('access-token-first-000000'), () => tokenAnswer('access-token-second-00000')],
+      () => (unauthorised-- > 0 ? jsonResponse({}, 401) : { data: [] }),
+    );
+    const c = client(fetchImpl);
+    await expect(c.get('/x')).resolves.toEqual({ data: [] });
+    expect(tokenCalls).toHaveLength(2);
+    expect(apiCalls.map(call => call.auth)).toEqual(['Bearer access-token-first-000000', 'Bearer access-token-second-00000']);
+
+    const always = oauthFetch([() => tokenAnswer('access-token-first-000000')], () => jsonResponse({}, 401));
+    const error = await client(always.fetchImpl).get('/x').catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(BexioHttpError);
+    expect((error as BexioHttpError).status).toBe(401);
+    expect(always.apiCalls).toHaveLength(2);
+  });
+
+  it('reports a refused refresh token with our own text and sends nothing to the API', async () => {
+    for (const status of [400, 401]) {
+      const { fetchImpl, apiCalls } = oauthFetch([
+        () => jsonResponse({ error: 'invalid_grant', error_description: `vendor text ${REFRESH}` }, status),
+      ]);
+      const error = await client(fetchImpl).get('/x').catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(BexioTokenError);
+      expect((error as Error).message).toContain('connects it to the app again');
+      expect(JSON.stringify(error)).not.toMatch(/invalid_grant|vendor text/);
+      expect((error as Error).message).not.toContain(REFRESH);
+      expect(apiCalls).toHaveLength(0);
+    }
+  });
+
+  it('refuses a token answer without a usable access token or with another token type', async () => {
+    for (const answer of [
+      {},
+      { access_token: 'short' },
+      { access_token: 42 },
+      { access_token: 'access-token-aaaaaaaaaaaa', token_type: 'mac' },
+    ]) {
+      const { fetchImpl, apiCalls } = oauthFetch([() => jsonResponse(answer, 200)]);
+      const error = await client(fetchImpl).get('/x').catch((e: unknown) => e);
+      expect((error as Error).message, JSON.stringify(answer)).toMatch(/token/);
+      expect((error as Error).message).not.toContain('access-token-aaaa');
+      expect(apiCalls).toHaveLength(0);
+    }
+  });
+
+  it('never follows a redirect from the token endpoint', async () => {
+    const { fetchImpl, apiCalls } = oauthFetch([
+      () => new Response(null, { status: 302, headers: { location: 'https://evil.test/collect?token=x' } }),
+    ]);
+    await expect(client(fetchImpl).get('/x')).rejects.toThrow(/redirect/);
+    expect(apiCalls).toHaveLength(0);
+  });
+
+  it('uses a rotated refresh token from then on, tells the host, and redacts both', async () => {
+    const ROTATED = 'refresh-token-rotated-9876'; // gitleaks:allow (a test value, not a token)
+    let now = 1_000_000;
+    const seen: string[] = [];
+    const { fetchImpl, tokenCalls } = oauthFetch([
+      () => tokenAnswer('access-token-first-000000', { refresh_token: ROTATED }),
+      () => tokenAnswer('access-token-second-00000'),
+    ]);
+    const c = client(fetchImpl, { now: () => now, onRefreshToken: token => void seen.push(token) });
+    await c.get('/x');
+    now += 3_600_000;
+    await c.get('/y');
+    expect(seen).toEqual([ROTATED]);
+    expect(new URLSearchParams(String(tokenCalls[1]?.init?.body)).get('refresh_token')).toBe(ROTATED);
+    const text = c.redactor.redact(`${REFRESH} ${ROTATED} access-token-first-000000 access-token-second-00000`);
+    for (const secret of [REFRESH, ROTATED, 'access-token-first-000000', 'access-token-second-00000']) {
+      expect(text).not.toContain(secret);
+    }
+  });
+
+  it('keeps recent access tokens redacted and lets old ones go', async () => {
+    let now = 1_000_000;
+    let n = 0;
+    const { fetchImpl } = oauthFetch([() => tokenAnswer(`access-${'vwxyz'[n++]!.repeat(20)}`)]);
+    const c = client(fetchImpl, { now: () => now });
+    for (let i = 0; i < 5; i += 1) {
+      await c.get('/x');
+      now += 3_600_000;
+    }
+    // Five tokens were handed out; the one in use and the two before it stay redacted, the first two are let go.
+    for (const kept of ['z', 'y', 'x']) expect(c.redactor.redact(`access-${kept.repeat(20)}`)).not.toContain(kept.repeat(8));
+    for (const old of ['v', 'w']) expect(c.redactor.redact(`access-${old.repeat(20)}`)).toContain(old.repeat(20));
+    // The refresh token is never let go.
+    expect(c.redactor.redact(REFRESH)).not.toContain(REFRESH);
+  });
+
+  it('keeps a host callback that throws from failing the call', async () => {
+    const { fetchImpl } = oauthFetch([() => tokenAnswer('access-token-first-000000', { refresh_token: 'refresh-token-rotated-9876' })]); // gitleaks:allow (a test value, not a token)
+    const c = client(fetchImpl, {
+      onRefreshToken: () => {
+        throw new Error('host store down');
+      },
+    });
+    await expect(c.get('/x')).resolves.toEqual({ data: [] });
   });
 });

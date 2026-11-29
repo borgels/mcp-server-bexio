@@ -1,11 +1,13 @@
 # mcp-server-bexio
 
-A [Model Context Protocol](https://modelcontextprotocol.io) server for the Bexio API. It lets an MCP client (Claude or any other MCP-capable assistant) read data from the Bexio API and, when enabled, write to it.
+A [Model Context Protocol](https://modelcontextprotocol.io) server for [bexio](https://www.bexio.com), the Swiss business software for accounting, invoicing and projects. It lets an MCP client (Claude or any other MCP-capable assistant) read the contacts, invoices, quotes, orders, bills from suppliers, items, projects, time entries, accounts, journal, taxes, bank accounts and files of one bexio company and, when enabled, do the everyday work in it: keep contacts and items, draft, issue and e-mail invoices and quotes, turn quotes into orders and invoices, send reminders, register payments in the accounts, register and book bills from suppliers, book manual entries, keep projects, register time, and upload files.
 
-> This is an independent, unofficial project. It is not developed, endorsed or supported by &lt;Vendor&gt;.
+> This is an independent, unofficial project. It is not developed, endorsed or supported by bexio AG. It uses only bexio's public API (API 2.0, 3.0 and 4.0).
 
-- Read-only by default; writes are opt-in per instance.
-- One set of upstream credentials per server instance; the server does no per-user authorization itself (see [Security model](#security-model)).
+- Read-only by default; writes are opt-in per instance. Which writes a person may make is the embedding host's decision; the server covers the API a bookkeeper, a salesperson and a project lead use every day.
+- Deletion is only of drafts (an invoice, a quote, a bill from a supplier), checked on the record right before the delete. Nothing issued, booked, paid or sent is deleted or canceled, and no booked manual entry is changed. The chart of accounts, taxes, currencies, bank accounts, users and the company's settings are read only. No tool orders a payment or moves money, no tool takes a receiver of money or mail, and no bank details are sent, whatever the configuration.
+- One company per instance: the refresh token belongs to the company the person signed in to, and no tool input can name another.
+- Amounts in and out are exact to the Rappen: every amount is a decimal with at most two decimals, written as text (`"1240.50"`), and is sent in the form each endpoint documents without rounding.
 - Two transports: stdio for local clients, stateless streamable HTTP for containers and gateways.
 - Embeddable: the `./gateway` export exposes the same tools, validation, policy and audit to a host application.
 
@@ -13,13 +15,82 @@ A [Model Context Protocol](https://modelcontextprotocol.io) server for the Bexio
 
 | Tool | Purpose |
 |---|---|
-| `bexio_get_item` | Fetch one item by id. |
-| `bexio_get_invoice` | Fetch one invoice by id, in a fixed form (dates ISO 8601, total as a decimal string with the currency). |
-| `bexio_create_item` *(write)* | Create an item. |
+| `bexio_check_connection` | Whether bexio accepts the connection and shows the company; on failure a reason code and what to do. |
+| `bexio_get_company_profile` | The company: name, legal form, address, VAT and trade register numbers. |
+| `bexio_list_users` | The users, read only (for the responsible person on a document). |
+| `bexio_list_settings` | Lists from the settings, read only: units, payment types, countries, languages, contact groups, project statuses and types, business activities, timesheet statuses, account groups, business years, VAT periods, currencies, document templates. |
+| `bexio_list_contacts` / `bexio_get_contact` | Customers, suppliers and persons, by name, e-mail, city or kind. |
+| `bexio_create_contact` / `bexio_update_contact` *(write)* | Create or change a contact; the change answers with the old values. |
+| `bexio_list_invoices` / `bexio_get_invoice` / `bexio_list_invoice_payments` | Sales invoices by status, contact or date; one invoice with lines; its payments. |
+| `bexio_create_invoice` *(write)* | Create a draft invoice with lines (custom lines, item lines, text lines). |
+| `bexio_update_invoice_draft` *(write)* | Change the header of a draft invoice. |
+| `bexio_issue_invoice` / `bexio_mark_invoice_sent` *(write)* | Issue a draft invoice; mark an issued invoice as sent. |
+| `bexio_send_invoice` *(write)* | E-mail an issued invoice to the contact's own address in bexio (no receiver can be given). |
+| `bexio_register_invoice_payment` *(write)* | Register in the accounts a payment received on an issued invoice; moves no money. |
+| `bexio_delete_invoice_draft` *(delete)* | Delete a draft invoice. |
+| `bexio_list_reminders` | The payment reminders of an invoice. |
+| `bexio_create_reminder` / `bexio_send_reminder` / `bexio_mark_reminder_sent` *(write)* | Create the next reminder; e-mail it to the contact's own address; mark it as sent. |
+| `bexio_list_quotes` / `bexio_get_quote` | Quotes by status, contact or date. |
+| `bexio_create_quote` / `bexio_update_quote_draft` *(write)* | Create a draft quote with lines; change the header of a draft. |
+| `bexio_issue_quote` / `bexio_accept_quote` / `bexio_decline_quote` / `bexio_mark_quote_sent` *(write)* | Move a quote along. |
+| `bexio_send_quote` *(write)* | E-mail an issued quote to the contact's own address in bexio. |
+| `bexio_create_order_from_quote` / `bexio_create_invoice_from_quote` *(write)* | Turn a pending or confirmed quote into an order or a draft invoice. |
+| `bexio_delete_quote_draft` *(delete)* | Delete a draft quote. |
+| `bexio_list_orders` / `bexio_get_order` | Orders by status, contact or date. |
+| `bexio_create_order` / `bexio_update_order` / `bexio_create_invoice_from_order` *(write)* | Create an order, change a pending one, invoice it. |
+| `bexio_list_bills` / `bexio_get_bill` / `bexio_list_bill_payments` | Bills from suppliers (purchase module) and their payments; bank details left out. |
+| `bexio_create_bill` / `bexio_update_bill_draft` *(write)* | Register a bill as a draft with lines (the supplier's address comes from the contact); change a draft. |
+| `bexio_book_bill` *(write)* | Book a draft bill. |
+| `bexio_register_bill_payment` *(write)* | Register in the accounts a payment made outside bexio on a booked bill (type MANUAL); orders no payment, names no receiver. |
+| `bexio_delete_bill_draft` *(delete)* | Delete a draft bill. |
+| `bexio_list_items` / `bexio_get_item` | Items (products and services). |
+| `bexio_create_item` / `bexio_update_item` *(write)* | Create or change an item. |
+| `bexio_list_projects` / `bexio_get_project` | Projects. |
+| `bexio_create_project` / `bexio_update_project` / `bexio_archive_project` *(write)* | Create, change, archive or reactivate a project. |
+| `bexio_list_timesheets` / `bexio_get_timesheet` | Time entries by project, user or customer. |
+| `bexio_create_timesheet` / `bexio_update_timesheet` *(write)* | Register time (a duration on a date), change a time entry. |
+| `bexio_list_accounts` | The chart of accounts, read only. |
+| `bexio_get_journal` / `bexio_list_manual_entries` | The journal for a period or an account; the manual entries. |
+| `bexio_create_manual_entry` *(write)* | Book a manual entry: single, group or compound (the compound lines must balance to the Rappen). |
+| `bexio_list_taxes` | VAT rates, read only. |
+| `bexio_list_bank_accounts` / `bexio_get_bank_account` | The company's own bank accounts, read only. |
+| `bexio_list_files` / `bexio_get_file` / `bexio_get_file_usage` | Files in the inbox and where they are used. |
+| `bexio_upload_file` *(write)* | Upload a file (PDF, image, CSV, text, XML, Word or Excel; at most 10 MB) to the inbox, to attach to a bill. |
+
+Every change to an existing record reads it first and checks its status: an issued, booked, paid or canceled document is refused with our own text, and nothing is sent. A delete answers with `deleted` and the record's number and status under `before`. Answers keep bexio's field names; a third party's bank details (the IBAN or account number of a supplier on a bill or a payment, every `receiver_*` field) and embedded images are left out, and message lists inside a successful answer (`errors`, `warnings`) are reduced to their number.
+
+**Not in bexio's API:** credit notes ("No, currently Credit Notes are not available", bexio API FAQ). An issued invoice is corrected in bexio itself.
+
+**Not covered yet** (issues in this repository): the lines (positions) of an existing document, reverting or canceling an issued invoice, deliveries, expenses, purchase orders, outgoing payments by IBAN or QR (they order a payment and name a receiver, and stay outside this server), bank payments, notes and tasks, project milestones and work packages, files on manual entries, PDFs and file downloads, the payroll API (employees, absences, paystubs), deleting a time entry, deleting a reminder or marking it unsent, additional addresses and contact persons on a contact, and copying a document.
+
+## Access to bexio
+
+The server uses bexio's OAuth 2.0 / OpenID Connect authorization code flow ([bexio's documentation](https://docs.bexio.com), "Authentication"):
+
+1. The integrator creates an app at [developer.bexio.com](https://developer.bexio.com) with an allowed redirect URL. bexio recommends a separate app (client id and secret) for production. The client id and secret are kept in the host's secret store or the server environment, never in a repository.
+2. A person in the company signs in to bexio and gives the app access, with the scopes `openid offline_access` and the scopes the tools need: `contact_edit`, `kb_invoice_edit`, `kb_offer_edit`, `kb_order_edit`, `article_edit`, `project_edit`, `monitoring_edit`, `accounting`, `bank_account_show`, `file` and `general` (write scopes include read access). A connection with fewer scopes works for the tools those scopes cover; the others answer with HTTP 403.
+3. The host keeps the refresh token from that.
+
+bexio applies both the scopes and the rights of the person who connected: a tool can do only what that person may do in bexio. The purchase API (bills) is available only to companies that use bexio's purchase module.
+
+A sending tool always uses the e-mail address the contact has in bexio. A contact's address can itself be changed with `bexio_update_contact`, and that change is logged like any other; a host that wants a check between the two sees both in its log.
+
+The server exchanges the refresh token for an access token at `auth.bexio.com` (with the client id and secret in the form body). **bexio hands out a new refresh token at every renewal**, and the docs ask apps to use the new one. The server uses it at once and gives it to the host (`onRefreshToken` on the gateway), or writes it back to `BEXIO_REFRESH_TOKEN_FILE`. The offline session closes when it is not renewed within a year. A personal access token (60 days, for personal use only) is not a way to give a service access.
+
+### bexio's terms for integrators
+
+bexio does not restrict API access, and no partnership is needed to start. But bexio's General Terms and Conditions Marketplace (section 4.4) say: when a business model built on the API connects at least five bexio accounts, the operator must send a self-declaration to `marketplace@bexio.com`; otherwise bexio may restrict the API or charge a reasonable fee. **The operator of a service built on this server must therefore send that self-declaration when five bexio accounts are connected** (and before the fifth if possible). The terms say nothing about AI.
+
+## Data
+
+- **Nothing is stored.** The server keeps no answers, not even briefly in memory between calls. Only the access token lives in memory for its lifetime.
+- **Passed on only at the user's request.** Answers go only to the client of the person who called the tool.
+- **The audit log** (when enabled) holds ids, dates, codes and flags, never names, amounts or free text.
+- bexio keeps its data in Switzerland; the API has one address, `api.bexio.com`.
 
 ## Quick start
 
-Requires Node.js 22 or later and an API key for the Bexio API.
+Requires Node.js 22 or later, a bexio app and a connected company (see [Access to bexio](#access-to-bexio)).
 
 ```bash
 npx mcp-server-bexio
@@ -38,7 +109,8 @@ Claude Code:
 
 ```bash
 claude mcp add bexio \
-  --env BEXIO_API_KEY=<key> --env BEXIO_BASE_URL=<base url> \
+  --env BEXIO_CLIENT_ID=<client id> --env BEXIO_CLIENT_SECRET=<client secret> \
+  --env BEXIO_REFRESH_TOKEN_FILE=<path to a file with the refresh token> \
   -- npx -y mcp-server-bexio
 ```
 
@@ -51,8 +123,9 @@ Claude Desktop (`claude_desktop_config.json`), or any client that launches stdio
       "command": "npx",
       "args": ["-y", "mcp-server-bexio"],
       "env": {
-        "BEXIO_API_KEY": "<key>",
-        "BEXIO_BASE_URL": "<base url>"
+        "BEXIO_CLIENT_ID": "<client id>",
+        "BEXIO_CLIENT_SECRET": "<client secret>",
+        "BEXIO_REFRESH_TOKEN_FILE": "<path to a file with the refresh token>"
       }
     }
   }
@@ -66,8 +139,8 @@ Images are published to `ghcr.io/borgels/mcp-server-bexio`: `latest` and the com
 ```bash
 TOKEN=$(openssl rand -hex 32); echo "$TOKEN"
 docker run -d --name bexio-mcp -p 127.0.0.1:3000:3000 \
-  -e BEXIO_API_KEY=<key> \
-  -e BEXIO_BASE_URL=<base url> \
+  -v bexio-data:/data -e BEXIO_REFRESH_TOKEN_FILE=/data/refresh-token \
+  -e BEXIO_CLIENT_ID=<client id> -e BEXIO_CLIENT_SECRET=<client secret> \
   -e MCP_HTTP_TOKEN="$TOKEN" \
   ghcr.io/borgels/mcp-server-bexio:latest
 
@@ -87,11 +160,15 @@ Configuration is read from the environment (see `.env.example`). Invalid numbers
 
 | Variable | Default | Description |
 |---|---|---|
-| `BEXIO_API_KEY` | – | **Required.** API key. |
-| `BEXIO_BASE_URL` | – | **Required.** Base URL of the API. Must be `https` (loopback `http` is allowed for local mocks). |
-| `BEXIO_ALLOW_CUSTOM_BASE_URL` | `false` | Allow a base URL outside the hosts the server expects, when such a list is configured. |
+| `BEXIO_CLIENT_ID` | – | **Required.** Client id of the bexio app. |
+| `BEXIO_CLIENT_SECRET` | – | **Required.** Client secret of the bexio app. |
+| `BEXIO_REFRESH_TOKEN` | – | The refresh token. Set this or `BEXIO_REFRESH_TOKEN_FILE`. |
+| `BEXIO_REFRESH_TOKEN_FILE` | – | A file that holds the refresh token; each new one is written back to it (owner-only). |
+| `BEXIO_BASE_URL` | `https://api.bexio.com` | Base URL of the API. Must be `https` (loopback `http` is allowed for local mocks). |
+| `BEXIO_TOKEN_URL` | `https://auth.bexio.com/realms/bexio/protocol/openid-connect/token` | Token address. |
+| `BEXIO_ALLOW_CUSTOM_BASE_URL` | `false` | Allow addresses other than bexio's. |
 | `BEXIO_TIMEOUT_MS` | `30000` | Timeout per request attempt. |
-| `BEXIO_MAX_CONCURRENCY` | `4` | Maximum concurrent upstream requests. |
+| `BEXIO_MAX_CONCURRENCY` | `4` | Maximum concurrent requests (at most 10). |
 | `BEXIO_MAX_RESPONSE_BYTES` | `10485760` | Largest response body read (at most 100 MB). |
 
 ### Access control
@@ -100,7 +177,7 @@ Configuration is read from the environment (see `.env.example`). Invalid numbers
 |---|---|---|
 | `BEXIO_ENABLE_WRITES` | `false` | Enable the write tools. |
 | `BEXIO_DISABLED_TOOLS` | – | Comma-separated tool names to disable, with or without the `bexio_` prefix. |
-| `BEXIO_AUDIT_LOG` | – | Path of a JSONL audit log: one record per tool call start, finish and error, with ids in clear text, free text hashed, duration, status and the caller passed by an embedding host. Write tools refuse to run if the log cannot be written. |
+| `BEXIO_AUDIT_LOG` | – | Path of a JSONL audit log: one record per tool call start, finish and error, with ids, dates, codes and flags in clear text, no free text or search, the number of lines of a document, duration, status and the caller passed by an embedding host. Write tools refuse to run if the log cannot be written. |
 
 ### HTTP transport
 
@@ -116,6 +193,10 @@ Configuration is read from the environment (see `.env.example`). Invalid numbers
 | `MCP_AUTH_FAILURE_LIMIT`, `MCP_AUTH_FAILURE_WINDOW_MS` | `20`, `60000` | Failed-authentication limit per client address; `0` disables it. |
 | `MCP_HTTP_ALLOW_UNAUTHENTICATED` | `false` | Permit a non-loopback bind without a token. Only for isolated networks. |
 
+## Rate limits and retries
+
+bexio limits the calls a minute per company and answers 429 when the limit is reached; the limit is given in `RateLimit-*` headers, and its size is not documented. The client runs at most 4 requests at once. Reads (and searches, which change nothing) are retried on 429, 502, 503 and 504 and on transient network errors, honouring `Retry-After`, within a budget of 10 seconds. **A write is sent once and never again**: bexio documents no idempotency key, so a write that got a 429, a 5xx, a timeout or a network error is returned to the caller as an error and not repeated (a 401 is the one exception: the access token was not accepted and nothing was done, so the token is renewed and the request sent once more).
+
 ## Embedding (`./gateway`)
 
 A host application can run the tools in-process instead of over MCP:
@@ -123,85 +204,59 @@ A host application can run the tools in-process instead of over MCP:
 ```ts
 import { createBexioGateway, bexioToolCatalog } from 'mcp-server-bexio/gateway';
 
-const gateway = createBexioGateway({ apiKey: tenant.apiKey, baseUrl: tenant.baseUrl });
-const result = await gateway.callTool('get_item', { itemId: 'i1' }, { caller: 'user@bexio.test' });
+const gateway = createBexioGateway({
+  clientId: app.clientId,
+  clientSecret: app.clientSecret,
+  refreshToken: connection.refreshToken,
+  onRefreshToken: token => saveForConnection(token),
+  policy: { enableWrites: true, disabledTools: [] },
+});
+const result = await gateway.callTool('list_invoices', { status: 'pending' }, { caller: 'user-1' });
 ```
 
-- **Explicit credentials.** `apiKey` and `baseUrl` are required; a missing value throws when the gateway is created. A gateway never reads `BEXIO_API_KEY` or `BEXIO_BASE_URL` from the environment, so one tenant cannot silently fall back to the process's credentials. The stdio and HTTP transports still read them from the environment.
-- **Several tenants in one process.** Create one gateway per set of credentials. Each instance redacts error text, tool results and audit records with its own key only; no secret is kept in a process-wide registry, and a dropped instance releases its key.
-- **Instance policy from the host.** Pass `policy` to `createBexioGateway`: `enableWrites` (default false), `disabledTools` (must name known tools) and `audit`, a function that receives each audit record instead of `BEXIO_AUDIT_LOG` (without it the instance writes no audit; a write tool does not run if the sink throws on its start record). An instance with `policy` reads none of `BEXIO_ENABLE_WRITES`, `BEXIO_DISABLED_TOOLS`, `BEXIO_AUDIT_LOG` or `BEXIO_ALLOW_CUSTOM_BASE_URL`, so tenants in one process can have different settings. Without `policy` the instance uses the environment, like the MCP server. Each call runs in a scope of its own, so a call made from inside another instance's call never inherits its policy, sink or redactor, and every audit record is redacted as a whole with the instance's own key before the sink sees it. The limits (`BEXIO_TIMEOUT_MS`, ...) are still read from the environment and apply to every gateway in the process. Per-user and per-tenant authorization is the host's job.
-- **Result format.** A successful `callTool` result has `structuredContent` and one text block: a short summary, a blank line, and the same data as compact JSON, as the MCP specification recommends (many clients read only the text). The JSON is built from the redacted result, so it holds exactly `structuredContent`. An error result has only its text, and, when the upstream API answered with an HTTP error, `failure: { httpStatus, requestId? }`: the status, and the vendor's request id from a response header (`REQUEST_ID_HEADERS` in `src/errors.ts`) only when it is a hex id of 8 to 64 characters (one run of hex digits, or groups of four or more joined by single hyphens, as in a UUID) and does not hold the shape of a personal number. A host can count failures from it without reading their text. Never the response body, the vendor's error code or message.
-- **Answers in a fixed form.** A tool that declares an output form (`outputSchema` in the catalog and on `gateway.tools`, JSON Schema with an object root) returns its data as `structuredContent` in exactly that form: amounts as decimal strings with exactly two decimals and an ISO 4217 currency code (or integers in minor units, named so, also for a currency with 0 or 3 decimals), dates as ISO 8601, a value the vendor did not give as `null`. A host can list the form to its clients and check each answer against it. Over MCP the server checks the answer itself before it sends `structuredContent`; one that does not fit is never refused, it goes on as text only behind a note that the call succeeded, marked as an error for the protocol only (a client with the form refuses a successful answer without `structuredContent`). A tool without a form passes the vendor's data on as before.
-- **Act as a person.** A host that has verified the person a call is made for passes `actAs: { email, name? }` in the call context (`src/act-as.ts`). A handler reads it with `currentActAs()` and makes the call's changes as the person's own user in the system, found by that email (a header or a user field, as the vendor documents it). When the person has no single active user there, or the key may not act for others, the handler throws `ActAsRefusedError` and the result is an error with `actAsRefused` (`no_user`, `not_permitted`) and a fixed text: a change is never made as the key's own user instead. A malformed `actAs` refuses the call (`invalid`) before anything is sent. Whether a read also goes as the person is decided per server and written in its README. The server adds the email to no audit record, text or field of its own; data the system returns is passed on as it is. Only an absent `actAs` means no person (`null` is refused). Without `actAs` every call runs as the key's own user. The bexio API has no users, so the bexio tools only carry the context; see a server with users (for bexio Zammad's `From` header) for a full implementation.
-- **Tool catalog.** `bexioToolCatalog` is a frozen list of every tool: `name` (without the `bexio_` prefix), `title`, `description`, `riskLevel` (`read`, `write` or `destructive`), `enabledByDefault`, `inputSchema` (JSON Schema), `outputSchema` (JSON Schema, only on a tool with a fixed answer form), `broad` (true when a tool can read more than its name says, so a host gives it only to roles that may read everything) and `upstream`, the API requests the tool may make (`access`, `method` and path template). It is generated from the same tool table as the MCP server, so it cannot drift from the registered tools. `bexioGatewayTools` holds the same definitions without `upstream` and `broad`; `gateway.tools` lists those enabled on the instance.
+- **Explicit credentials.** `clientId`, `clientSecret` and `refreshToken` are required; a missing value throws when the gateway is created. The secrets pass key admission. A gateway never reads `BEXIO_*` credentials or addresses from the environment, so one tenant cannot silently fall back to the process's credentials. The stdio and HTTP transports still read them from the environment.
+- **Save every new refresh token.** bexio rotates the refresh token at every renewal; `onRefreshToken` is called with the new one as soon as bexio hands it out (the call does not wait for a promise it returns, and a callback that fails does not fail the call). A host that does not save it may lose the connection.
+- **Several tenants in one process.** Create one gateway per connected company, and renew one refresh token at a time. The limit of calls at once is per instance. Each instance redacts error text, tool results and audit records with its own secrets only; no secret is kept in a process-wide registry, and a dropped instance releases them.
+- **Instance policy from the host.** Pass `policy` to `createBexioGateway`: `enableWrites` (default false), `disabledTools` (must name known tools) and `audit`, a function that receives each audit record instead of `BEXIO_AUDIT_LOG` (without it the instance writes no audit; a write tool does not run if the sink throws on its start record). An instance with `policy` reads none of `BEXIO_ENABLE_WRITES`, `BEXIO_DISABLED_TOOLS`, `BEXIO_AUDIT_LOG` or `BEXIO_ALLOW_CUSTOM_BASE_URL`. Each call runs in a scope of its own, and every audit record is redacted as a whole with the instance's own secrets before the sink sees it. The limits (`BEXIO_TIMEOUT_MS`, ...) are still read from the environment. Per-user and per-tenant authorization is the host's job.
+- **Result format.** A successful `callTool` result has `structuredContent` and one text block: a short summary, a blank line, and the same data as compact JSON. An error result has only its text, and, when bexio answered with an HTTP error (or a redirect, which is refused), `failure: { httpStatus, requestId? }`: the status and bexio's correlation id when it is a hex id. Never the response body, bexio's error code or message.
+- **Changes for a host log.** `resolveBexioChange(tool, input)` (and `gateway.resolveChange`) says what a write will change before it is sent: the action (`create`, `update`, `delete`, `issue`, `send`, `mark_sent`, `register_payment`, `accept`, `decline`, `convert`, `archive`, `book`, `upload`), the record and only ids, UUIDs, dates, counts, codes, flags and the names of changed fields, never names, amounts or texts. No tool moves money, so `movesMoney` and `requiresConfirmation` are false for all.
+- **Tool catalog.** `bexioToolCatalog` is a frozen list of every tool: `name` (without the `bexio_` prefix), `title`, `description`, `riskLevel` (`read`, `write` or `destructive`), `enabledByDefault`, `inputSchema` (JSON Schema), `broad` (false for every tool here), `requiresConfirmation`, `change` and `upstream`, the API requests the tool may make (`access`, `method` and path template; a search is a read `POST .../search`). It is generated from the same tool table as the MCP server.
 
 ## Threat model
 
-What this server guarantees about the API key, and what it does not. It is
-the yardstick for every change that touches errors, results or audit.
+What this server guarantees about the secrets (client secret, refresh token, access token), and what it does not. It is the yardstick for every change that touches errors, results or audit.
 
-**Scope.** Guarantees (a), (b) and (c) apply to the embeddable gateway
-(`./gateway`), the surface a multi-tenant host uses. The standalone MCP
-server, configured from the environment for one key, keeps best-effort
-redaction: its errors and audit records are redacted with its key, but it is
-not held to these guarantees.
+**Scope.** Guarantees (a), (b) and (c) apply to the embeddable gateway (`./gateway`), the surface a multi-tenant host uses. The standalone MCP server, configured from the environment for one company, keeps best-effort redaction: its errors and audit records are redacted with its secrets, but it is not held to these guarantees.
 
 **Guaranteed:**
 
-- **(a) The key never reaches anything persisted or shared:** audit sinks and
-  the audit log file, logs, error texts, export hooks or files. Errors are
-  our own texts; audit records and everything a gateway instance returns are
-  redacted with the instance's own key before they leave it.
-- **(b) No vendor-controlled free text in errors.** An error carries our own
-  fixed text, the HTTP status, numbers we parse (Retry-After), and codes from
-  a fixed list we wrote down; never a response body, a vendor message or
-  code, a redirect's `Location`, a type or field name from the vendor, or
-  the message of an error thrown while reading a response. A failure kept
-  inside an otherwise returned result is the status or a fixed text as well.
-  Errors never quote the key, the configured address or a refused configuration value (a timeout names its limit in milliseconds).
-- **(c) Results go only to the tenant whose key it is.** One gateway
-  instance per tenant; every call runs in a scope of its own; nothing about a
-  tenant is kept in process-wide state. The MCP server serves one key.
+- **(a) The secrets never reach anything persisted or shared:** audit sinks and the audit log file, logs, error texts, export hooks or files. Errors are our own texts; audit records and everything a gateway instance returns are redacted with the instance's own secrets before they leave it.
+- **(b) No vendor-controlled free text in errors.** An error carries our own fixed text, the HTTP status, numbers we parse (Retry-After), and codes from a fixed list we wrote down (a document status); never a response body, a vendor message or code, a redirect's `Location`, or the message of an error thrown while reading a response. Message lists inside a successful answer are reduced to their number. Errors never quote a configuration value.
+- **(c) Results go only to the tenant whose credentials they are.** One gateway instance per company; its refresh token is fixed when it is created; every call runs in a scope of its own; nothing about a tenant is kept in process-wide state.
 
-**Not guaranteed (residual risk):** a vendor that deliberately echoes the
-customer's own key back in data. Results are redacted on a best-effort
-basis: the exact key, its URL- and JSON-encoded forms and any piece of it of
-6 characters or more, in strings, object keys and the string form of
-numbers and booleans, are replaced by `"‹redacted›"` before anything is
-serialised. A key that comes back otherwise transformed (split into pieces
-shorter than 6 characters, reversed, re-encoded, hashed) is not recognised.
-Such data reaches only the tenant whose key it is, which already holds the
-key. **What leaves a gateway holds no piece of the key.** This is checked at
-the sink, not inferred from our texts: every output is checked in its final
-form, and one that holds a piece of 6 characters of the key (or of one of
-its encoded forms) is replaced by a fixed fallback. The outputs are the tool
-list, every tool result as a whole (outer fields such as `isError`
-included), audit records and stderr lines, and construction errors. A result becomes a fixed
-"withheld" error, an audit record or line becomes a fixed one, and a
-construction error becomes the fixed refusal. Every error a gateway throws is a fresh error in final form: no `cause`, a `stack` of only `name: message` (no frames, paths or function names), and name, message and stack masked against the secret. The fallbacks are a small,
-closed set (`src/fallbacks.ts`), and a key that shares a piece with any of
-them, or with the tool list, is refused when the gateway is created.
+**Not guaranteed (residual risk):** a vendor that deliberately echoes a secret back in data. Results are redacted on a best-effort basis: the exact secret, its URL- and JSON-encoded forms and any piece of it of 6 characters or more, in strings, object keys and the string form of numbers and booleans, are replaced by `"‹redacted›"` before anything is serialised. A secret that comes back otherwise transformed is not recognised. **What leaves a gateway holds no piece of a secret**: every output (the tool list, every result as a whole, audit records and stderr lines, construction errors) is checked in its final form and replaced by a fixed fallback (`src/fallbacks.ts`) when it holds one.
 
-**Key admission.** Every key is a secret the vendor issues. A gateway
-accepts only printable ASCII (0x21-0x7E) of at least 16 characters, checked
-before anything is built from the key. As a cheap first filter it also
-refuses a key that shares a piece of 6 characters with a string literal in
-`src/` (`src/fixed-corpus.generated.ts`, kept up to date by a test). The
-refusal is a fixed text that never repeats the key. The standalone MCP server applies the same redaction to errors
-and audit records on a best-effort basis; its successful results are passed
-on as the API returned them.
+**Key admission.** A gateway accepts only secrets of printable ASCII (0x21-0x7E) of at least 16 characters that share no piece of 6 characters with a string literal in `src/` (`src/fixed-corpus.generated.ts`, kept up to date by a test). The refusal is a fixed text that never repeats the secret.
 
 ## Security model
 
-- **One shared identity.** Every caller acts with the rights of the configured API key. Give it the least rights that work and rotate it regularly.
-- **Per-user authorization belongs in front of the server.** The server checks a single bearer token and does not know the end user. For multi-user use, run it behind an identity-aware gateway that decides which users may call which tools, holds the bearer token, and is the only network path to the server. Hosts can also embed the tools through the `./gateway` module export and pass the caller identity into the audit log.
-- **Tool access is not data access.** A gateway controls who may call which tool; every permitted caller still sees everything the API key can see. To separate data, run several instances with different keys.
-- **Writes are off by default.** Write tools are annotated as destructive so clients can ask for confirmation. Read-only tools get a client that refuses non-GET requests. When `BEXIO_AUDIT_LOG` is set, a write tool does not run unless its start record is written; without it there is no audit record.
-- **Upstream content is untrusted input.** Data returned by the API may be written by anyone with access to it. Tool results label it as data; clients that combine this server with other tools should treat it accordingly.
-- **The API key stays on the API origin.** Redirects are never followed, the base URL must use `https`, and error messages and audit records are redacted (by each instance, with that instance's key) and size-capped. See the threat model above for what is and is not guaranteed.
+- **One shared identity.** Every caller acts with the rights of the bexio user who connected the company. Writes are limited to those in the tool table, and the client refuses any other write path (`ALLOWED_WRITES`), any search outside the search endpoints (`ALLOWED_SEARCHES`), any write body with bank details or a receiver of money, and any outgoing payment that is not a registration of one made outside bexio (`writeBodyRefusal`), before it is sent.
+- **Per-user authorization belongs in front of the server.** The server checks a single bearer token and does not know the end user. For multi-user use, run it behind an identity-aware gateway that decides which users may call which tools, or embed the tools through `./gateway` and pass the caller identity into the audit log.
+- **Tool access is not data access.** A gateway controls who may call which tool; every permitted caller still sees everything the connection can see.
+- **Writes are off by default.** Write tools are annotated as writes (not read-only); the delete tools are also annotated as destructive and check the record right before the delete. Read-only tools get a client that refuses everything but GET and the search endpoints. When `BEXIO_AUDIT_LOG` is set, a write tool does not run unless its start record is written.
+- **Upstream content is untrusted input.** Data returned by the API may be written by anyone with access to the company. Tool results label it as data.
+- **Tokens stay on bexio's hosts.** Redirects are never followed, the addresses must use `https` on `api.bexio.com` and `auth.bexio.com`, and error messages and audit records are redacted and size-capped.
 - **The HTTP transport fails closed.** It refuses to start on a non-loopback address or with any origin allowed unless a token is set, compares tokens in constant time, throttles failed authentication per client address, checks `Origin` and `Host` (DNS rebinding), and caps request bodies.
 
 Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
+
+## Sources
+
+Everything here is built from bexio's public documentation; no bexio account was used to build it, and the tests run against a fake bexio with answers shaped as documented.
+
+- The bexio API and its OpenAPI document (API 3.0.0): <https://docs.bexio.com>.
+- Authentication, scopes and the identity provider: <https://docs.bexio.com> ("Authentication", "API Scopes").
+- General Terms and Conditions Marketplace (November 2024), section 4.4: <https://cdn.www.bexio.com/assets/content/documents/legal/bexio_marketplace_agb_EN.pdf>.
 
 ## Development
 
@@ -218,7 +273,10 @@ Project layout:
 | Path | Contents |
 |---|---|
 | `src/tools/bexio.ts` | Shared tool table (MCP and gateway), policy and audit wrapper. |
-| `src/bexio/` | Upstream client, API calls, policy, audit, tool annotations. |
+| `src/bexio/resources.ts` | The reads and how every answer is cleaned. |
+| `src/bexio/changes.ts` | The changes, with the status checks before each. |
+| `src/bexio/client.ts` | Upstream client: OAuth, allowed writes and searches, retries. |
+| `src/bexio/` | Policy, audit, tool annotations, value rules (ids, dates, amounts). |
 | `src/transports/` | stdio and HTTP entry points; HTTP auth, origin and host checks. |
 | `src/gateway.ts` | Embeddable entry point (`./gateway` export). |
 | `src/config-env.ts` | Validated environment readers. |
@@ -227,7 +285,7 @@ Project layout:
 
 1. Bump the version in `package.json`, `server.json` (`version` and the npm package `version`) and `src/version.ts`; tests and CI check that they agree. Update `CHANGELOG.md`. Merge.
 2. Tag the merged commit and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
-3. `release.yml` tests, packs and publishes the tarball to npm through trusted publishing (no stored token; npm adds provenance when the repository is public), then publishes `server.json` to the MCP Registry. Versions already on npm or in the registry are skipped, so a failed run can be re-run. Pre-release tags (`vX.Y.Z-rc.1`) go to the npm dist-tag `next` and not to the registry. `publish.yml` pushes the `vX.Y.Z` image.
+3. `release.yml` tests, packs and publishes the tarball to npm through trusted publishing, then publishes `server.json` to the MCP Registry. `publish.yml` pushes the `vX.Y.Z` image.
 
 The first version of a new package is published by hand; see the header of `.github/workflows/release.yml` (and [docs/NEW-SERVER.md](docs/NEW-SERVER.md)).
 
@@ -238,7 +296,7 @@ The code is source-available under the [Functional Source License, Version 1.1, 
 In plain words:
 
 - **Allowed:** reading the code, running it, changing it, using it inside your own organisation (also commercially), using it for non-commercial education and research, and contributing changes back.
-- **Not allowed:** making it, or something built from it, available to others as a commercial product or service that competes with it, for bexio a hosted service with the same functionality.
+- **Not allowed:** making it, or something built from it, available to others as a commercial product or service that competes with it, for example a hosted service with the same functionality.
 - **Becomes Apache-2.0:** each version is also licensed under the Apache License 2.0 from two years after it is released.
 
 The terms in [LICENSE](LICENSE) are what apply; this summary does not replace them.
