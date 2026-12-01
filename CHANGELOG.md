@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.1
+
+Found when the tools were first run against a bexio test company (#23).
+
+- `list_taxes`: each tax has a name a person can read. bexio's own `name` is an internal key
+  (`lib.model.tax.ch.…`); it is replaced by bexio's `display_name`, or, when that is missing too, by the rate, the type
+  and the digit on the VAT form, such as `8.1% sales tax (303)`.
+- `list_accounts`: each account has its number in the chart of accounts (`account_no`). The field is still left out of
+  every other answer, where it is a bank account number.
+- `list_bank_accounts`: the description says what `type` is: bexio's own word for the kind of account (`bank`, or
+  `cash` for a cash account), given on unchanged.
+
 ## 0.1.0
 
 First version, built from bexio's public OpenAPI document (API 2.0, 3.0 and 4.0).

@@ -274,6 +274,59 @@ describe('bills from suppliers', () => {
   });
 });
 
+describe('the chart of accounts, taxes and bank accounts read as a person reads them (#23)', () => {
+  it('gives each account its number in the chart of accounts', async () => {
+    const fake = fakeBexio({
+      'GET /2.0/accounts': [
+        { id: 77, uuid: g(77), account_no: '1020', name: 'Bank', account_type: 3, is_active: true },
+        { id: 78, uuid: g(78), account_no: 3200, name: 'Warenertrag', account_type: 1, is_active: true },
+        { id: 79, uuid: g(79), account_no: 'CH93 0076', name: 'Odd', account_type: 3, is_active: true },
+      ],
+    });
+    const { result } = await call('list_accounts', {}, fake);
+    expect(result.isError).toBeUndefined();
+    const accounts = (result.structuredContent as { accounts: Array<Record<string, unknown>> }).accounts;
+    expect(accounts.map(a => a.account_no)).toEqual(['1020', '3200', undefined]);
+    expect(accounts[0]).toMatchObject({ id: 77, name: 'Bank', account_type: 3 });
+  });
+
+  it('still never shows an account number anywhere else', async () => {
+    const fake = fakeBexio({ 'GET /3.0/banking/accounts': [{ id: 11, name: 'Geschäftskonto', account_no: '25010367101Y', account_id: 77, type: 'bank' }] });
+    const { result } = await call('list_bank_accounts', {}, fake);
+    expect(JSON.stringify(result)).not.toContain('25010367101Y');
+  });
+
+  it('names a tax by bexio’s display name, and never by its internal key', async () => {
+    const fake = fakeBexio({
+      'GET /3.0/taxes': [
+        { id: 1, name: 'lib.model.tax.ch.sum_up.sales.ust_8_1', display_name: 'UN81 - Umsatzsteuer 8.1%', code: 'UN81', digit: '303', type: 'sales_tax', value: 8.1, is_active: true },
+        { id: 2, name: 'lib.model.tax.ch.vst_8_1.name', code: 'VM81', digit: '400', type: 'pre_tax_material', value: 8.1, is_active: true },
+        { id: 3, name: 'lib.model.tax.ch.sales_2_6.name', display_name: 'lib.model.tax.ch.sales_2_6.display', code: 'UR26', digit: '312', type: 'sales_tax', value: '2.6', is_active: true },
+        { id: 4, name: 'lib.model.tax.ch.odd.name', type: 'some_new_type', value: 0 },
+        { id: 5, name: 'lib.model.tax.ch.none.name' },
+      ],
+    });
+    const { result } = await call('list_taxes', { scope: 'active' }, fake);
+    expect(result.isError).toBeUndefined();
+    const taxes = (result.structuredContent as { taxes: Array<Record<string, unknown>> }).taxes;
+    expect(taxes.map(t => t.name)).toEqual([
+      'UN81 - Umsatzsteuer 8.1%',
+      '8.1% input tax on material and services (400)',
+      '2.6% sales tax (312)',
+      '0% some new type',
+      undefined,
+    ]);
+    expect(JSON.stringify(result)).not.toMatch(/"name":"lib\.model/);
+    expect(taxes[0]).toMatchObject({ code: 'UN81', digit: '303', value: 8.1, type: 'sales_tax' });
+  });
+
+  it('gives a bank account’s type as bexio sends it', async () => {
+    const fake = fakeBexio({ 'GET /3.0/banking/accounts': [{ id: 11, name: 'Kasse', type: 'cash', currency_id: 1, account_id: 76 }, { id: 12, name: 'Geschäftskonto', type: 'bank', currency_id: 1, account_id: 77 }] });
+    const { result } = await call('list_bank_accounts', {}, fake);
+    expect(result.structuredContent).toMatchObject({ bankAccounts: [{ id: 11, type: 'cash' }, { id: 12, type: 'bank' }] });
+  });
+});
+
 describe('manual entries', () => {
   it('books a compound entry only when debit and credit add up to the same amount', async () => {
     const unbalanced = await call('create_manual_entry', {

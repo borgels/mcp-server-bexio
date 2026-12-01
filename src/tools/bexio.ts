@@ -1315,7 +1315,7 @@ export const BEXIO_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'bexio_list_accounts',
     title: 'List accounts (bexio)',
-    description: 'The chart of accounts, read only: id, number, name, type, account group and whether active. The chart of accounts cannot be changed here.',
+    description: 'The chart of accounts, read only: id, the account number (account_no, such as 1020), name, type (account_type: 1 earnings, 2 expenditures, 3 assets, 4 liabilities, 5 closing accounts), account group and whether active. The chart of accounts cannot be changed here.',
     inputShape: { ...pageShape, limit: z.number().int().min(1).max(2000).optional().describe('Records (default 2000).') },
     annotations: READ_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
@@ -1373,7 +1373,7 @@ export const BEXIO_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'bexio_list_taxes',
     title: 'List taxes (bexio)',
-    description: 'VAT rates (MWST), read only: id, code, name, rate, type and whether active. Use scope active and types sales_tax for sales documents, pre_tax for bills.',
+    description: 'VAT rates (MWST), read only: id, code, a name a person can read (the display name bexio gives, or the rate, type and digit on the VAT form, such as "8.1% sales tax (303)"), rate (value), type, digit and whether active. Use scope active and types sales_tax for sales documents, pre_tax for bills.',
     inputShape: {
       scope: z.enum(['active', 'inactive']).optional().describe('Only active or inactive taxes.'),
       types: z.enum(['sales_tax', 'pre_tax']).optional().describe('Only sales tax or input tax.'),
@@ -1393,7 +1393,7 @@ export const BEXIO_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'bexio_list_bank_accounts',
     title: 'List bank accounts (bexio)',
-    description: "The company's own bank accounts, read only: id, name, bank, IBAN, currency and account. Bank accounts cannot be changed here.",
+    description: "The company's own bank accounts, read only: id, name, bank, IBAN, currency, the account in the chart of accounts (account_id) and type. type is bexio's own word for the kind of account, given on unchanged: bank for a bank account, cash for a cash box (Kasse). Bank accounts cannot be changed here.",
     inputShape: { ...pageShape },
     annotations: READ_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
