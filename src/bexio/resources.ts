@@ -439,8 +439,25 @@ export async function getTimesheet(client: UpstreamClient, input: { timesheetId:
 // ---------------------------------------------------------------------------
 // Accounting (read only, except manual entries in changes.ts)
 
+/** An account's own number in the chart of accounts ("1020", "3200.1"), or undefined for anything else. */
+export function chartNumber(value: unknown): string | undefined {
+  const text = typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? String(value) : value;
+  return typeof text === 'string' && /^\d{1,10}(?:\.\d{1,4})?$/.test(text) ? text : undefined;
+}
+
+/**
+ * The chart of accounts. `account_no` is left out of every answer, because elsewhere it is a bank account number; in
+ * the chart of accounts it is the account's own number ("1020"), so it is given on here, and only in that form.
+ */
 export async function listAccounts(client: UpstreamClient, input: PageInput & { limit?: number }): Promise<Json> {
-  return { accounts: rows(await client.get('/2.0/accounts', { limit: input.limit ?? 2000, offset: input.offset ?? 0 })) };
+  const answer = await client.get('/2.0/accounts', { limit: input.limit ?? 2000, offset: input.offset ?? 0 });
+  const accounts = rows(answer);
+  return {
+    accounts: accounts.map((account, index) => {
+      const number = chartNumber((answer as Json[])[index]?.account_no);
+      return number === undefined ? account : { ...account, account_no: number };
+    }),
+  };
 }
 
 export async function getJournal(
@@ -469,7 +486,55 @@ export async function listTaxes(
   client: UpstreamClient,
   input: { scope?: 'active' | 'inactive'; types?: 'sales_tax' | 'pre_tax'; date?: string } & PageInput,
 ): Promise<Json> {
-  return { taxes: rows(await client.get('/3.0/taxes', { scope: input.scope, types: input.types, date: input.date, ...paging({ ...input, limit: input.limit ?? 500 }) })) };
+  const taxes = rows(await client.get('/3.0/taxes', { scope: input.scope, types: input.types, date: input.date, ...paging({ ...input, limit: input.limit ?? 500 }) }));
+  return {
+    taxes: taxes.map(tax => {
+      // Neither of bexio's two names is given on when it is an internal key.
+      const { name: _internal, display_name: shown, ...rest } = tax;
+      const name = taxName(tax);
+      const display = typeof shown === 'string' && INTERNAL_NAME.test(shown.trim()) ? {} : shown === undefined ? {} : { display_name: shown };
+      return name === undefined ? { ...rest, ...display } : { ...rest, ...display, name };
+    }),
+  };
+}
+
+/** bexio's tax types in words. Another type is given with its underscores as spaces. */
+const TAX_TYPE_WORDS: Readonly<Record<string, string>> = {
+  sales_tax: 'sales tax',
+  pre_tax_material: 'input tax on material and services',
+  pre_tax_investment: 'input tax on investments and operating costs',
+  pre_customs_tax_material: 'import tax on material and services',
+  pre_customs_tax_investment: 'import tax on investments and operating costs',
+  pre_regards_tax_material: 'acquisition tax on material and services',
+  pre_regards_tax_investment: 'acquisition tax on investments and operating costs',
+  net_tax: 'net tax rate',
+  opted_net_tax: 'opted net tax rate',
+  opted_sales_tax: 'opted sales tax',
+  non_consideration_sales_tax: 'sales tax without consideration',
+  not_taxable_turnover: 'turnover not subject to tax',
+};
+
+/** An internal name in bexio, such as "lib.model.tax.ch.sales_7_7.name": dotted words, no spaces. */
+const INTERNAL_NAME = /^[a-z0-9_]+(?:\.[a-z0-9_]+){2,}$/i;
+
+/**
+ * A tax's name a person can read. bexio's `name` is an internal key ("lib.model.tax.ch.…"), and bexio documents
+ * `display_name` as the name to show. When neither can be read, the name is built from the rate, the type and the
+ * digit on the VAT form: "8.1% sales tax (303)".
+ */
+export function taxName(tax: Json): string | undefined {
+  for (const candidate of [tax.display_name, tax.name]) {
+    if (typeof candidate === 'string' && candidate.trim() !== '' && !INTERNAL_NAME.test(candidate.trim())) return candidate.trim();
+  }
+  const value = typeof tax.value === 'number' && Number.isFinite(tax.value) && tax.value >= 0 ? String(tax.value) : tax.value;
+  const rate = typeof value === 'string' && /^\d{1,3}(?:\.\d{1,4})?$/.test(value) ? `${value}%` : undefined;
+  const type = typeof tax.type === 'string' && /^[a-z_]{1,60}$/.test(tax.type) ? (TAX_TYPE_WORDS[tax.type] ?? tax.type.replace(/_/g, ' ')) : undefined;
+  const digit = typeof tax.digit === 'number' && Number.isSafeInteger(tax.digit) ? String(tax.digit) : tax.digit;
+  const form = typeof digit === 'string' && /^\d{3}(?:\.\d{3})?$/.test(digit) ? digit : undefined;
+  const code = typeof tax.code === 'string' && /^[A-Za-z0-9]{1,20}$/.test(tax.code) ? tax.code : undefined;
+  const label = [rate, type].filter(Boolean).join(' ') || code;
+  if (!label) return undefined;
+  return form ? `${label} (${form})` : label;
 }
 
 // ---------------------------------------------------------------------------
