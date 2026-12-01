@@ -316,7 +316,7 @@ describe('the chart of accounts, taxes and bank accounts read as a person reads 
       '0% some new type',
       undefined,
     ]);
-    expect(JSON.stringify(result)).not.toMatch(/"name":"lib\.model/);
+    expect(JSON.stringify(result)).not.toContain('lib.model');
     expect(taxes[0]).toMatchObject({ code: 'UN81', digit: '303', value: 8.1, type: 'sales_tax' });
   });
 

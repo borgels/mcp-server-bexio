@@ -489,9 +489,11 @@ export async function listTaxes(
   const taxes = rows(await client.get('/3.0/taxes', { scope: input.scope, types: input.types, date: input.date, ...paging({ ...input, limit: input.limit ?? 500 }) }));
   return {
     taxes: taxes.map(tax => {
-      const { name: _internal, ...rest } = tax;
+      // Neither of bexio's two names is given on when it is an internal key.
+      const { name: _internal, display_name: shown, ...rest } = tax;
       const name = taxName(tax);
-      return name === undefined ? rest : { ...rest, name };
+      const display = typeof shown === 'string' && INTERNAL_NAME.test(shown.trim()) ? {} : shown === undefined ? {} : { display_name: shown };
+      return name === undefined ? { ...rest, ...display } : { ...rest, ...display, name };
     }),
   };
 }

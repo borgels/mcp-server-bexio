@@ -1393,7 +1393,7 @@ export const BEXIO_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'bexio_list_bank_accounts',
     title: 'List bank accounts (bexio)',
-    description: "The company's own bank accounts, read only: id, name, bank, IBAN, currency, the account in the chart of accounts (account_id) and type. type is bexio's own word for the kind of account, given on unchanged: bank for a bank account, cash for a cash box (Kasse). Bank accounts cannot be changed here.",
+    description: "The company's own bank accounts, read only: id, name, bank, currency, the account in the chart of accounts (account_id) and type. type is bexio's own word for the kind of account, given on unchanged: bank for a bank account, cash for a cash box (Kasse). IBANs are not shown. Bank accounts cannot be changed here.",
     inputShape: { ...pageShape },
     annotations: READ_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,

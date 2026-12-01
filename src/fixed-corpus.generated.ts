@@ -596,7 +596,7 @@ export const FIXED_CORPUS: readonly string[] = [
   "The company bank account shown for payment (list_bank_accounts).",
   "The company bank account the money came in on (list_bank_accounts).",
   "The company bank or cash account the money left (list_bank_accounts).",
-  "The company's own bank accounts, read only: id, name, bank, IBAN, currency, the account in the chart of accounts (account_id) and type. type is bexio's own word for the kind of account, given on unchanged: bank for a bank account, cash for a cash box (Kasse). Bank accounts cannot be changed here.",
+  "The company's own bank accounts, read only: id, name, bank, currency, the account in the chart of accounts (account_id) and type. type is bexio's own word for the kind of account, given on unchanged: bank for a bank account, cash for a cash box (Kasse). IBANs are not shown. Bank accounts cannot be changed here.",
   "The company: name, legal form, address, VAT and trade register numbers, and contact details.",
   "The contact (from list_contacts).",
   "The contact.",
