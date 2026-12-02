@@ -9,7 +9,7 @@ import {
   type InstancePolicy,
 } from './bexio/policy.js';
 import { ConfigError } from './config-env.js';
-import { failureMetadata, formatUnknownError, redactDeep, SecretRedactor, vendorRequestId, type FailureMetadata } from './errors.js';
+import { cleanVendorReason, failureMetadata, formatUnknownError, REASON_STATUSES, redactDeep, SecretRedactor, vendorRequestId, type FailureMetadata } from './errors.js';
 import { fixedOutputs, withheldResult } from './fallbacks.js';
 import { admitsKey, keyRefusedText, leaksSecret, sealedError } from './key-admission.js';
 import {
@@ -84,7 +84,9 @@ export interface GatewayToolDefinition {
 /**
  * Metadata about a failed call, on an error result whose cause is known: the HTTP status the upstream API answered
  * with, and the vendor's own request id when a response header gives one as a UUID or hex id. For a host that counts
- * failures without reading their text. Never the response body, the vendor's error code or message, or the input.
+ * failures without reading their text. Never the response body as it is, the vendor's error code, or the input. When
+ * bexio refused a change as invalid (400, 409, 422), `bexioReason` has its reason, cleaned, for the caller to put the
+ * change right: bexio's words, to show, never to count or log.
  */
 export type GatewayFailure = FailureMetadata;
 
@@ -541,5 +543,13 @@ function withFailureInForm(result: GatewayToolResult): GatewayToolResult {
   const status = failure.httpStatus;
   if (typeof status !== 'number' || !Number.isInteger(status) || status < 100 || status > 599) return rest;
   const requestId = vendorRequestId(failure.requestId);
-  return { ...rest, failure: requestId === undefined ? { httpStatus: status } : { httpStatus: status, requestId } };
+  const reason = REASON_STATUSES.has(status) ? cleanVendorReason(failure.bexioReason) : undefined;
+  return {
+    ...rest,
+    failure: {
+      httpStatus: status,
+      ...(requestId === undefined ? {} : { requestId }),
+      ...(reason === undefined ? {} : { bexioReason: reason }),
+    },
+  };
 }

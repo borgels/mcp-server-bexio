@@ -1,5 +1,5 @@
 import { readEnvBoolean, readEnvInteger, readEnvString, ConfigError, type Env } from '../config-env.js';
-import { BexioHttpError, BexioTokenError, describeUrl, parseRetryAfterMs, requestIdFrom, SecretRedactor, UpstreamRedirectError } from '../errors.js';
+import { BexioHttpError, BexioTokenError, describeUrl, parseRetryAfterMs, REASON_STATUSES, requestIdFrom, SecretRedactor, UpstreamRedirectError, vendorReason } from '../errors.js';
 import { USER_AGENT } from '../version.js';
 
 export { BexioTokenError };
@@ -88,16 +88,23 @@ const write = (method: WriteMethod, path: string) => ({
   path: new RegExp(`^${path.replaceAll('.', '\\.').replaceAll('{id}', ID).replaceAll('{uuid}', UUID)}$`),
 });
 
+/** The sales documents, and the kinds of their lines, in a write's path. */
+const DOCUMENTS = '(?:kb_invoice|kb_offer|kb_order)';
+const CHANGEABLE_LINES = 'kb_position_(?:custom|article|text)';
+const ANY_LINE = 'kb_position_(?:custom|article|text|discount|subtotal|pagebreak|subposition)';
+
 /**
  * The only writes the client sends: method and path (relative to the base
  * URL). Anything else is refused before it is sent, whatever a tool or a
  * policy says. Never sent: the chart of accounts, taxes, currencies, users,
- * settings, bank accounts, bank payments, the cancellation or revert of an
- * issued document, the delete of a contact, an item, a payment, a manual
- * entry or anything else with history, and any path that names a record by
- * something other than its id. The only DELETEs are those of a draft
- * invoice, a draft quote and a draft bill; each tool checks the status right
- * before it.
+ * settings, bank accounts, bank payments, the revert of an issued document to
+ * a draft, the delete of a contact, an item, a payment, a manual entry or
+ * anything else with history, and any path that names a record by something
+ * other than its id. The only DELETEs are those of a draft invoice, a draft
+ * quote and a draft bill, and of a line on a document that can still be
+ * changed (a draft invoice or quote, a pending order); each tool checks the
+ * status right before it. The cancel of an issued invoice keeps the invoice,
+ * its number and its history (it is marked canceled), so it is not a delete.
  */
 export const ALLOWED_WRITES: ReadonlyArray<{ method: WriteMethod; path: RegExp }> = [
   write('POST', '/2.0/contact'),
@@ -112,6 +119,10 @@ export const ALLOWED_WRITES: ReadonlyArray<{ method: WriteMethod; path: RegExp }
   write('POST', '/2.0/kb_invoice/{id}/kb_reminder'),
   write('POST', '/2.0/kb_invoice/{id}/kb_reminder/{id}/send'),
   write('POST', '/2.0/kb_invoice/{id}/kb_reminder/{id}/mark_as_sent'),
+  write('POST', '/2.0/kb_invoice/{id}/cancel'),
+  write('POST', `/2.0/${DOCUMENTS}/{id}/${CHANGEABLE_LINES}`),
+  write('POST', `/2.0/${DOCUMENTS}/{id}/${CHANGEABLE_LINES}/{id}`),
+  write('DELETE', `/2.0/${DOCUMENTS}/{id}/${ANY_LINE}/{id}`),
   write('POST', '/2.0/kb_offer'),
   write('POST', '/2.0/kb_offer/{id}'),
   write('DELETE', '/2.0/kb_offer/{id}'),
@@ -534,13 +545,16 @@ export class BexioClient implements UpstreamClient {
           return { unauthorised: true as const };
         }
         if (!response.ok) {
-          // The body is bexio's text: it is never read into an error, a result or an audit record.
-          await discardBody(response);
+          // The body is bexio's text: it is never read into an error, a result or an audit record as it is. Only when
+          // bexio refused a change as invalid is its reason read from the documented fields, cleaned (vendorReason).
+          const reason = !retriesLikeRead && REASON_STATUSES.has(response.status) ? await readReason(response, this.redactor) : undefined;
+          if (reason === undefined) await discardBody(response);
           throw new BexioHttpError({
             status: response.status,
             url: describeUrl(url),
             retryAfter: response.headers.get('retry-after') ?? undefined,
             requestId: requestIdFrom(response.headers),
+            ...(reason === undefined ? {} : { bexioReason: reason }),
           });
         }
         return { body: (await readResponseBody(response, this.maxResponseBytes)) as T };
@@ -762,6 +776,25 @@ async function readUpTo(response: Response, limit: number): Promise<{ bytes: Uin
     offset += chunk.byteLength;
   }
   return { bytes, exceeded };
+}
+
+/** The largest error body read for bexio's reason. */
+const MAX_REASON_BODY_BYTES = 16 * 1024;
+
+/**
+ * bexio's reason for refusing a change, from a JSON error body of at most MAX_REASON_BODY_BYTES (vendorReason), or
+ * undefined. Anything that is not such a body, or cannot be read, gives undefined: the error then has our text only.
+ */
+async function readReason(response: Response, redactor: SecretRedactor): Promise<string | undefined> {
+  try {
+    if (!(response.headers.get('content-type') ?? '').includes('json')) return undefined;
+    const { bytes, exceeded } = await readUpTo(response, MAX_REASON_BODY_BYTES);
+    if (exceeded) return undefined;
+    return vendorReason(JSON.parse(new TextDecoder().decode(bytes)) as unknown, redactor);
+  } catch {
+    await discardBody(response);
+    return undefined;
+  }
 }
 
 async function discardBody(response: Response): Promise<void> {

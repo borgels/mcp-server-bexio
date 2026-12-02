@@ -261,6 +261,10 @@ const SAMPLE_INPUTS: Record<string, GatewayJsonObject> = {
   update_invoice_draft: { invoiceId: 3, title: 'Neuer Titel' },
   delete_invoice_draft: { invoiceId: 3 },
   issue_invoice: { invoiceId: 3 },
+  change_invoice_lines: { invoiceId: 3, changes: [{ action: 'add', ...line }] },
+  cancel_invoice: { invoiceId: 8 },
+  change_quote_lines: { quoteId: 4, changes: [{ action: 'add', ...line }] },
+  change_order_lines: { orderId: 6, changes: [{ action: 'add', ...line }] },
   mark_invoice_sent: { invoiceId: 8 },
   send_invoice: { invoiceId: 8 },
   register_invoice_payment: { invoiceId: 8, amount: '100.05', date: '2026-02-01', bankAccountId: 11 },
@@ -337,7 +341,7 @@ const RECORDS: Record<string, Record<string, Record<string, unknown>>> = {
 };
 
 const BILLS: Record<string, Record<string, unknown>> = {
-  [g(1)]: { id: g(1), status: 'DRAFT', supplier_id: 21, contact_partner_id: 7, bill_date: '2026-02-01', due_date: '2026-03-01', manual_amount: false, amount_calc: 99.95, currency_code: 'CHF', item_net: false, attachment_ids: [], address: { lastname_company: 'Muster AG', type: 'COMPANY' }, line_items: [{ id: g(50), position: 0, amount: 99.95 }], discounts: [] },
+  [g(1)]: { id: g(1), document_no: 'LR-00001', status: 'DRAFT', supplier_id: 21, contact_partner_id: 7, bill_date: '2026-02-01', due_date: '2026-03-01', manual_amount: false, amount_calc: 99.95, currency_code: 'CHF', item_net: false, attachment_ids: [], address: { lastname_company: 'Muster AG', type: 'COMPANY' }, line_items: [{ id: g(50), position: 0, amount: 99.95, booking_account_id: 4200 }], discounts: [] },
   [g(2)]: { id: g(2), status: 'BOOKED', supplier_id: 21, currency_code: 'CHF', exchange_rate: 1, pending_amount: 99.95 },
 };
 

@@ -111,7 +111,7 @@ describe('BexioClient', () => {
     expect(() => pc({ accessToken: 'k', tokenUrl: 'https://api.bexio.com/token' })).toThrow(/must be on/);
   });
 
-  it('sends only the writes on its fixed list: never accounts, taxes, users, settings, bank payments, a cancel or a delete with history', async () => {
+  it('sends only the writes on its fixed list: never accounts, taxes, users, settings, bank payments, a revert or a delete with history', async () => {
     const fetchImpl = makeFetch(() => jsonResponse({ id: 1 }, 200));
     const client = makeClient(fetchImpl);
     const refused: Array<() => Promise<unknown>> = [
@@ -122,7 +122,12 @@ describe('BexioClient', () => {
       () => client.post('/3.0/fictional_users', {}),
       () => client.post('/4.0/banking/payments', {}),
       () => client.put('/4.0/banking/payments/1', {}),
-      () => client.post(`${A}/kb_invoice/1/cancel`, {}),
+      () => client.post(`${A}/kb_offer/1/cancel`, {}),
+      () => client.post(`${A}/kb_offer/1/revertIssue`, {}),
+      () => client.post(`${A}/kb_invoice/1/kb_position_discount`, {}),
+      () => client.post(`${A}/kb_invoice/1/kb_position_subtotal/2`, {}),
+      () => client.delete(`${A}/kb_invoice/1/kb_position_custom`),
+      () => client.post(`${A}/kb_bill/1/kb_position_custom`, {}),
       () => client.post(`${A}/kb_invoice/1/revert_issue`, {}),
       () => client.delete(`${A}/kb_invoice/1/payment/2`),
       () => client.delete(`${A}/contact/1`),
@@ -139,6 +144,10 @@ describe('BexioClient', () => {
     await expect(client.post(`${A}/kb_invoice`, {})).resolves.toEqual({ id: 1 });
     await expect(client.post(`${A}/kb_invoice/7/issue`, {})).resolves.toEqual({ id: 1 });
     await expect(client.delete(`${A}/kb_invoice/7`)).resolves.toEqual({ id: 1 });
+    await expect(client.post(`${A}/kb_invoice/7/cancel`, {})).resolves.toEqual({ id: 1 });
+    await expect(client.post(`${A}/kb_offer/7/kb_position_article`, {})).resolves.toEqual({ id: 1 });
+    await expect(client.post(`${A}/kb_order/7/kb_position_text/3`, {})).resolves.toEqual({ id: 1 });
+    await expect(client.delete(`${A}/kb_invoice/7/kb_position_subtotal/3`)).resolves.toEqual({ id: 1 });
     await expect(client.put('/4.0/purchase/bills/00000000-0000-4000-8000-000000000001/bookings/BOOKED', {})).resolves.toEqual({ id: 1 });
     await expect(client.postFile('/3.0/files', new Uint8Array([1]), 'a.pdf', 'application/pdf')).resolves.toEqual({ id: 1 });
   });

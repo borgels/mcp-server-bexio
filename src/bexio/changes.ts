@@ -162,13 +162,47 @@ function changedFields(input: Record<string, unknown>, validToField?: string): s
     .map(key => (key === 'validTo' && validToField ? validToField : (DOCUMENT_FIELDS[key] as string)));
 }
 
-/** The fields bexio needs on every change of a document: from the document as it is, unless the change sets them. */
-const KEPT_ON_EDIT = ['contact_id', 'user_id', 'mwst_type', 'mwst_is_net', 'currency_id', 'language_id', 'bank_account_id', 'payment_type_id'];
+/**
+ * The writable fields of a document (bexio's edit of an invoice, quote or order), sent again from the document as it
+ * is unless the change sets them: bexio checks an edit against what is sent, so a field left out can be refused or
+ * lost. The document number is not among them; bexio keeps it.
+ */
+const KEPT_ON_EDIT = [
+  'title',
+  'contact_id',
+  'contact_sub_id',
+  'user_id',
+  'pr_project_id',
+  'logopaper_id',
+  'language_id',
+  'bank_account_id',
+  'currency_id',
+  'payment_type_id',
+  'header',
+  'footer',
+  'mwst_type',
+  'mwst_is_net',
+  'show_position_taxes',
+  'is_valid_from',
+  'is_valid_to',
+  'is_valid_until',
+  'reference',
+  'api_reference',
+  'template_slug',
+];
+
+/** The fields of a record to send again on an edit: those in `keys` that have a value (not null, not an empty text). */
+function keptFrom(current: Json, keys: readonly string[]): Json {
+  const out: Json = {};
+  for (const key of keys) {
+    const value = current[key];
+    if (value !== undefined && value !== null && value !== '') out[key] = value;
+  }
+  return out;
+}
 
 function keptFields(current: Json): Json {
-  const out: Json = {};
-  for (const key of KEPT_ON_EDIT) if (current[key] !== undefined && current[key] !== null) out[key] = current[key];
-  return out;
+  return keptFrom(current, KEPT_ON_EDIT);
 }
 
 type DocumentKind = { path: string; name: string; table: Record<string, number>; validTo?: 'is_valid_to' | 'is_valid_until'; idName: string };
@@ -186,12 +220,156 @@ async function createDocument(client: UpstreamClient, kind: DocumentKind, input:
   return answered(await client.post(kind.path, documentBody({ ...input, userId }, kind.validTo)));
 }
 
+/** A sum bexio gave as a number or a decimal text, in Rappen; undefined for anything else. */
+function sumRappen(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) return Math.round(value * 100);
+  if (typeof value === 'string' && /^-?\d{1,15}(?:\.\d{1,6})?$/.test(value.trim())) return Math.round(Number(value.trim()) * 100);
+  return undefined;
+}
+
+/**
+ * Our own note when a document with taxed lines has no tax: bexio adds VAT only when the company is registered for
+ * VAT in bexio (a VAT number in the company's settings) and the document is not exempt (mwst_type 2).
+ */
+function taxNote(document: Json, lines: readonly PositionInput[] | undefined): Json {
+  if (!lines?.some(line => line.taxId !== undefined)) return {};
+  if (sumRappen(document.total_taxes) !== 0) return {};
+  return {
+    taxNote:
+      document.mwst_type === TAX_MODE.exempt
+        ? 'bexio added no VAT: the document is exempt from tax (taxMode exempt).'
+        : "bexio added no VAT although lines have a tax: the company is most likely not registered for VAT in bexio (no VAT number in the company's settings, see get_company_profile mwst_nr), so bexio leaves VAT out. That is a setting in bexio, not something a tool here changes.",
+  };
+}
+
 async function updateDocument(client: UpstreamClient, kind: DocumentKind, id: number, input: DocumentInput, editable: readonly number[]): Promise<Json> {
   const record = await current(client, kind, id);
   requireStatus(record, kind.table, editable, kind.name, 'changed');
   const body = { ...keptFields(record), ...documentBody(input, kind.validTo) };
   const answer = oneRecord(await client.post(idPath(kind.path, id, kind.idName), body), id);
   return { before: before(record, changedFields(input as Record<string, unknown>, kind.validTo)), [kind.name]: answer };
+}
+
+// ---------------------------------------------------------------------------
+// Lines of a document that can still be changed (a draft invoice or quote, a pending order)
+
+/** bexio's position types and the path of each on a document. Only custom, item and text lines are added or changed. */
+const POSITION_PATHS: Readonly<Record<string, string>> = {
+  KbPositionCustom: 'kb_position_custom',
+  KbPositionArticle: 'kb_position_article',
+  KbPositionText: 'kb_position_text',
+  KbPositionDiscount: 'kb_position_discount',
+  KbPositionSubtotal: 'kb_position_subtotal',
+  KbPositionPagebreak: 'kb_position_pagebreak',
+  KbPositionSubposition: 'kb_position_subposition',
+};
+const CHANGEABLE_POSITIONS = new Set(['KbPositionCustom', 'KbPositionArticle', 'KbPositionText']);
+/** The writable fields of a line, sent again from the line as it is unless the change sets them. */
+const POSITION_KEPT: Readonly<Record<string, readonly string[]>> = {
+  KbPositionCustom: ['amount', 'unit_id', 'account_id', 'tax_id', 'text', 'unit_price', 'discount_in_percent', 'is_optional'],
+  KbPositionArticle: ['amount', 'unit_id', 'account_id', 'tax_id', 'text', 'unit_price', 'discount_in_percent', 'is_optional', 'article_id'],
+  KbPositionText: ['text', 'show_pos_nr'],
+};
+const LINE_TYPE: Readonly<Record<PositionInput['type'], string>> = { custom: 'KbPositionCustom', item: 'KbPositionArticle', text: 'KbPositionText' };
+
+export interface LineChangeInput extends Partial<Omit<PositionInput, 'type'>> {
+  action: 'add' | 'update' | 'remove';
+  positionId?: number;
+  type?: PositionInput['type'];
+}
+
+/** The line as bexio takes it, without its type (the type is in the path). */
+function positionBody(line: PositionInput): Json {
+  const { type: _type, ...body } = positions([line])[0] as Json;
+  return body;
+}
+
+/** The fields an update of a line sets, as bexio names them. */
+function positionChanges(change: LineChangeInput): Json {
+  return compact({
+    article_id: change.itemId,
+    text: change.text,
+    amount: change.quantity,
+    unit_price: change.unitPrice === undefined ? undefined : amountString(change.unitPrice),
+    unit_id: change.unitId,
+    account_id: change.accountId,
+    tax_id: change.taxId,
+    discount_in_percent: change.discountPercent,
+  });
+}
+
+/** Why a change of a line does not fit the line it names, or undefined. */
+function lineRefusal(change: LineChangeInput, existing: Json | undefined, index: number): string | undefined {
+  const at = `Line change ${index + 1}`;
+  if (change.action === 'add') return undefined;
+  if (!existing) return `${at}: the document has no line with positionId ${String(change.positionId)}. Read the document again (its positions) for the ids.`;
+  const type = typeof existing.type === 'string' ? existing.type : '';
+  if (change.action === 'remove') return Object.hasOwn(POSITION_PATHS, type) ? undefined : `${at}: that kind of line cannot be removed here.`;
+  if (!CHANGEABLE_POSITIONS.has(type)) return `${at}: only a line with your own text and price, an item line or a text line can be changed here.`;
+  if (type === 'KbPositionText' && Object.keys(positionChanges(change)).some(key => key !== 'text')) return `${at}: a text line only has a text.`;
+  if (type !== 'KbPositionArticle' && change.itemId !== undefined) return `${at}: only an item line takes an itemId.`;
+  return undefined;
+}
+
+async function changeLines(
+  client: UpstreamClient,
+  kind: DocumentKind,
+  id: number,
+  changes: readonly LineChangeInput[],
+  editable: readonly number[],
+): Promise<Json> {
+  const record = await current(client, kind, id);
+  requireStatus(record, kind.table, editable, kind.name, 'changed');
+  const existing = new Map<number, Json>();
+  for (const line of Array.isArray(record.positions) ? (record.positions as unknown[]) : []) {
+    if (line && typeof line === 'object' && typeof (line as Json).id === 'number') existing.set((line as Json).id as number, line as Json);
+  }
+  // Every change is checked against the document before the first one is sent.
+  changes.forEach((change, index) => {
+    const refusal = lineRefusal(change, change.positionId === undefined ? undefined : existing.get(change.positionId), index);
+    if (refusal) throw new Error(`Refused: ${refusal} Nothing was changed.`);
+  });
+  const base = idPath(kind.path, id, kind.idName);
+  const done: Json[] = [];
+  for (const [index, change] of changes.entries()) {
+    try {
+      if (change.action === 'add') {
+        const line = { ...change, type: change.type as PositionInput['type'] } as PositionInput;
+        const answer = answered(await client.post(`${base}/${POSITION_PATHS[LINE_TYPE[line.type]] as string}`, positionBody(line)));
+        done.push({ line: index + 1, action: 'add', positionId: answer.id ?? null });
+        continue;
+      }
+      const line = existing.get(change.positionId as number) as Json;
+      const path = `${base}/${POSITION_PATHS[line.type as string] as string}/${change.positionId as number}`;
+      if (change.action === 'remove') {
+        await client.delete(path);
+        done.push({ line: index + 1, action: 'remove', positionId: change.positionId as number });
+        continue;
+      }
+      const body = { ...keptFrom(line, POSITION_KEPT[line.type as string] ?? []), ...positionChanges(change) };
+      answered(await client.post(path, body));
+      done.push({ line: index + 1, action: 'update', positionId: change.positionId as number, before: before(line, Object.keys(positionChanges(change))) });
+    } catch (error) {
+      // Nothing was sent yet: the call failed as a whole. Later on, what was done stays done, and the rest is not sent.
+      if (index === 0) throw error;
+      return {
+        complete: false,
+        [kind.idName]: id,
+        done,
+        stoppedAtLine: index + 1,
+        why: error instanceof Error ? error.message : 'bexio API request failed.',
+        notSent: changes.length - index - 1,
+        hint: 'The lines under done were changed in bexio. The line at stoppedAtLine was not changed, and the lines after it were not sent. Read the document again before asking for the rest.',
+      };
+    }
+  }
+  const after = await current(client, kind, id);
+  return {
+    complete: true,
+    [kind.idName]: id,
+    done,
+    totals: { total_net: after.total_net ?? null, total_taxes: after.total_taxes ?? null, total: after.total ?? null },
+  };
 }
 
 async function deleteDraft(client: UpstreamClient, kind: DocumentKind, id: number, draft: number): Promise<Json> {
@@ -261,7 +439,30 @@ async function sendDocument(client: UpstreamClient, kind: DocumentKind, id: numb
 const OPEN_INVOICE = [INVOICE_STATUS.pending, INVOICE_STATUS.partial, INVOICE_STATUS.unpaid];
 
 export async function createInvoice(client: UpstreamClient, input: DocumentInput): Promise<Json> {
-  return { invoice: await createDocument(client, INVOICE, input) };
+  const invoice = await createDocument(client, INVOICE, input);
+  return { invoice, ...taxNote(invoice, input.lines) };
+}
+
+export async function changeInvoiceLines(client: UpstreamClient, input: { invoiceId: number; changes: LineChangeInput[] }): Promise<Json> {
+  return changeLines(client, INVOICE, input.invoiceId, input.changes, [INVOICE_STATUS.draft]);
+}
+
+/**
+ * Cancel an issued invoice that is not paid (bexio's cancel): it stays in bexio with its number and history, marked
+ * canceled, and its booking is reversed. Nothing is deleted.
+ */
+export async function cancelInvoice(client: UpstreamClient, input: { invoiceId: number }): Promise<Json> {
+  const record = await current(client, INVOICE, input.invoiceId);
+  requireStatus(record, INVOICE_STATUS, OPEN_INVOICE, 'invoice', 'canceled');
+  await client.post(idPath(INVOICE.path, input.invoiceId, 'invoiceId', '/cancel'), {});
+  const after = await current(client, INVOICE, input.invoiceId);
+  return {
+    canceled: after.kb_item_status_id === INVOICE_STATUS.canceled,
+    invoiceId: input.invoiceId,
+    documentNr: record.document_nr ?? null,
+    status: statusName(INVOICE_STATUS, after.kb_item_status_id),
+    before: before(record, ['kb_item_status_id', 'total', 'total_remaining_payments']),
+  };
 }
 
 export async function updateInvoiceDraft(client: UpstreamClient, input: DocumentInput & { invoiceId: number }): Promise<Json> {
@@ -333,7 +534,12 @@ export async function markReminderSent(client: UpstreamClient, input: { invoiceI
 // Quotes
 
 export async function createQuote(client: UpstreamClient, input: DocumentInput): Promise<Json> {
-  return { quote: await createDocument(client, QUOTE, input) };
+  const quote = await createDocument(client, QUOTE, input);
+  return { quote, ...taxNote(quote, input.lines) };
+}
+
+export async function changeQuoteLines(client: UpstreamClient, input: { quoteId: number; changes: LineChangeInput[] }): Promise<Json> {
+  return changeLines(client, QUOTE, input.quoteId, input.changes, [QUOTE_STATUS.draft]);
 }
 
 export async function updateQuoteDraft(client: UpstreamClient, input: DocumentInput & { quoteId: number }): Promise<Json> {
@@ -379,7 +585,12 @@ export async function createInvoiceFromQuote(client: UpstreamClient, input: { qu
 // Orders
 
 export async function createOrder(client: UpstreamClient, input: DocumentInput): Promise<Json> {
-  return { order: await createDocument(client, ORDER, input) };
+  const order = await createDocument(client, ORDER, input);
+  return { order, ...taxNote(order, input.lines) };
+}
+
+export async function changeOrderLines(client: UpstreamClient, input: { orderId: number; changes: LineChangeInput[] }): Promise<Json> {
+  return changeLines(client, ORDER, input.orderId, input.changes, [ORDER_STATUS.pending]);
 }
 
 export async function updateOrder(client: UpstreamClient, input: DocumentInput & { orderId: number }): Promise<Json> {
@@ -461,20 +672,50 @@ export async function createContact(client: UpstreamClient, input: ContactInput 
   return { contact: answered(await client.post('/2.0/contact', body)) };
 }
 
+/**
+ * The writable fields of a contact (bexio's edit of a contact). bexio checks an edit against what is sent (a house
+ * number needs the street in the same edit, and the type, name, user and owner are always required), so every field
+ * the contact has is sent again, and only the fields the change gives differ.
+ */
+const CONTACT_KEPT = [
+  'nr',
+  'contact_type_id',
+  'name_1',
+  'name_2',
+  'salutation_id',
+  'salutation_form',
+  'title_id',
+  'birthday',
+  'street_name',
+  'house_number',
+  'address_addition',
+  'postcode',
+  'city',
+  'country_id',
+  'mail',
+  'mail_second',
+  'phone_fixed',
+  'phone_fixed_second',
+  'phone_mobile',
+  'fax',
+  'url',
+  'skype_name',
+  'remarks',
+  'language_id',
+  'contact_group_ids',
+  'contact_branch_ids',
+  'user_id',
+  'owner_id',
+];
+
 export async function updateContact(client: UpstreamClient, input: ContactInput & { contactId: number }): Promise<Json> {
   const { contactId, ...fields } = input;
   const record = oneRecord(await client.get(idPath('/2.0/contact', contactId, 'contactId')), contactId);
   const keys = Object.keys(fields)
     .filter(key => (fields as Record<string, unknown>)[key] !== undefined && Object.hasOwn(CONTACT_FIELDS, key))
     .map(key => CONTACT_FIELDS[key as keyof ContactInput]);
-  // bexio needs the type, the name and the user and owner on every change of a contact.
-  const kept = compact({
-    contact_type_id: record.contact_type_id,
-    name_1: record.name_1,
-    user_id: record.user_id,
-    owner_id: record.owner_id,
-  });
-  const answer = oneRecord(await client.post(idPath('/2.0/contact', contactId, 'contactId'), { ...kept, ...contactBody(fields) }), contactId);
+  const body = { ...keptFrom(record, CONTACT_KEPT), ...contactBody(fields) };
+  const answer = oneRecord(await client.post(idPath('/2.0/contact', contactId, 'contactId'), body), contactId);
   return { before: before(record, keys), contact: answer };
 }
 
@@ -842,6 +1083,7 @@ export async function createBill(
 
 /** The fields of a bill as a full update (PUT) takes them, from the bill as it is. */
 const BILL_KEPT = [
+  'document_no',
   'supplier_id',
   'vendor_ref',
   'title',
@@ -949,9 +1191,24 @@ export async function deleteBillDraft(client: UpstreamClient, input: { billId: s
   return { deleted: true, before: before(bill, ['document_no', 'title', 'supplier_id', 'status', 'currency_code']) };
 }
 
+/** Why bexio would refuse to book the bill, from its documented rules that can be seen on the bill, or undefined. */
+export function bookingRefusal(bill: Json): string | undefined {
+  if (typeof bill.document_no !== 'string' || bill.document_no.trim() === '') {
+    return 'the bill has no document number (document_no), and bexio books only a bill with one. Give it one in bexio';
+  }
+  const lines = Array.isArray(bill.line_items) ? (bill.line_items as Json[]) : [];
+  if (lines.length === 0) return 'the bill has no lines';
+  const missing = lines.findIndex(line => typeof line.booking_account_id !== 'number');
+  if (missing >= 0) return `line ${missing + 1} has no expense account; give every line an accountId with update_bill_draft (list_accounts)`;
+  if (typeof bill.bill_date === 'string' && typeof bill.due_date === 'string' && bill.due_date < bill.bill_date) return 'the due date is before the bill date';
+  return undefined;
+}
+
 export async function bookBill(client: UpstreamClient, input: { billId: string }): Promise<Json> {
   const bill = await currentBill(client, input.billId);
   requireBillStatus(bill, ['DRAFT'], 'booked');
+  const refusal = bookingRefusal(bill);
+  if (refusal) throw new Error(`Refused: ${refusal}. Nothing was changed.`);
   const answer = await client.put(uuidPath('/4.0/purchase/bills', input.billId, 'billId', '/bookings/BOOKED'), {});
   return { bill: answer && typeof answer === 'object' && !Array.isArray(answer) ? answered(answer) : { id: input.billId.toLowerCase(), status: 'BOOKED' } };
 }
