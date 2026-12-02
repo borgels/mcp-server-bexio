@@ -272,6 +272,23 @@ describe('bills from suppliers', () => {
       refusing(422, { error_code: 422, message: 'validation failed', errors: [{ creditAccountId: { type: 'model', message: "A 'Account' with id 2 does not exist" } }] }),
     );
     expect(entry.result.failure?.bexioReason).toBe("validation failed; creditAccountId: A 'Account' with id 2 does not exist");
+    // A bank number however it is spaced, and digits from other scripts, never come through.
+    for (const spaced of ['IBAN CH93  0076  2011  6238  5295  7', 'IBAN CH93, 0076, 2011, 6238, 5295, 7', 'IBAN CH93<b>0076</b>2011<i>6238</i>52957', 'IBAN ٠٠٧٦٢٠١١٦٢٣٨']) {
+      const spacedResult = await call('book_bill', { billId: g(1) }, refusing(400, { message: spaced }));
+      expect(JSON.stringify(spacedResult.result), spaced).not.toMatch(/2011|6238|٢٠١١/);
+    }
+    // A read that bexio refuses with 422 has our text only.
+    const read = fakeBexio();
+    const readInner = read.fetchImpl.getMockImplementation()!;
+    read.fetchImpl.mockImplementation(async (input, init) => {
+      if (new URL(String(input)).pathname === '/2.0/contact/21') {
+        return new Response(JSON.stringify({ message: 'Customer Jane Doe is invalid' }), { status: 422, headers: { 'content-type': 'application/json' } });
+      }
+      return readInner(input, init);
+    });
+    const readResult = await call('get_contact', { contactId: 21 }, read);
+    expect(JSON.stringify(readResult.result)).not.toContain('Jane Doe');
+    expect(readResult.result.failure).toEqual({ httpStatus: 422 });
     // A refusal that is not a 400, 409 or 422 has our text only.
     const forbidden = await call('book_bill', { billId: g(1) }, refusing(403, { message: 'Customer Jane Doe may not' }));
     expect(JSON.stringify(forbidden.result)).not.toContain('Jane Doe');
@@ -486,6 +503,21 @@ describe('lines of a document, and cancelling an invoice', () => {
     expect(result.structuredContent).toMatchObject({ complete: false, done: [{ action: 'remove', positionId: 103 }], stoppedAtLine: 2, notSent: 1 });
     expect(JSON.stringify(result.structuredContent)).toContain('text is too long');
     expect(writes()).toHaveLength(2);
+  });
+
+  it('says every change was done when only the read of the new totals fails, so nothing is sent twice', async () => {
+    const fake = draftWithLines();
+    const inner = fake.fetchImpl.getMockImplementation()!;
+    let sent = false;
+    fake.fetchImpl.mockImplementation(async (input, init) => {
+      const method = init?.method ?? 'GET';
+      if (method !== 'GET') sent = true;
+      if (method === 'GET' && sent) return new Response('{}', { status: 503, headers: { 'content-type': 'application/json' } });
+      return inner(input, init);
+    });
+    const { result } = await call('change_invoice_lines', { invoiceId: 3, changes: [{ action: 'remove', positionId: 103 }] }, fake);
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent).toMatchObject({ complete: true, done: [{ action: 'remove', positionId: 103 }], totals: null });
   });
 
   it('cancels an issued invoice that is not paid, and never a draft or a paid one', async () => {

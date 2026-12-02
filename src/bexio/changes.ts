@@ -363,13 +363,15 @@ async function changeLines(
       };
     }
   }
-  const after = await current(client, kind, id);
-  return {
-    complete: true,
-    [kind.idName]: id,
-    done,
-    totals: { total_net: after.total_net ?? null, total_taxes: after.total_taxes ?? null, total: after.total ?? null },
-  };
+  // Every change was sent: a failed read of the new totals must not hide that, or a retry would add the lines twice.
+  let totals: Json | null = null;
+  try {
+    const after = await current(client, kind, id);
+    totals = { total_net: after.total_net ?? null, total_taxes: after.total_taxes ?? null, total: after.total ?? null };
+  } catch {
+    totals = null;
+  }
+  return { complete: true, [kind.idName]: id, done, totals };
 }
 
 async function deleteDraft(client: UpstreamClient, kind: DocumentKind, id: number, draft: number): Promise<Json> {

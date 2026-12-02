@@ -243,18 +243,21 @@ export const VENDOR_REASON_MAX = 300;
 export const REASON_STATUSES: ReadonlySet<number> = new Set([400, 409, 422]);
 
 /**
- * A reason as it may be passed on: letters, digits and plain punctuation only (no quotes, braces, angle brackets,
- * at-signs or control characters), runs of nine or more digits (an IBAN, an account or phone number) replaced by
- * "…", whitespace collapsed, cut to VENDOR_REASON_MAX characters. Undefined when nothing readable is left. Idempotent.
+ * A reason as it may be passed on: letters, the digits 0-9 and plain punctuation only (no double quotes, braces,
+ * angle brackets, at-signs or control characters; an apostrophe stays), whitespace collapsed, then every run of nine
+ * or more digits with up to three other characters between them (an IBAN, an account or phone number, however it is
+ * spaced) replaced by "…", cut to VENDOR_REASON_MAX characters. Undefined when nothing readable is left. Idempotent.
  */
 export function cleanVendorReason(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   let text = value
     .slice(0, 4 * VENDOR_REASON_MAX)
     .normalize('NFKC')
-    .replace(/[^\p{L}\p{N} .,:;'()_/%+\-=…]/gu, ' ')
-    .replace(/\d(?:[ .\-/]?\d){8,}/g, '…')
+    // Markup goes first, so its letters cannot split a number in two.
+    .replace(/<[^<>]{0,60}>/g, '')
+    .replace(/[^\p{L}0-9 .,:;'()_/%+\-=…]/gu, ' ')
     .replace(/\s+/g, ' ')
+    .replace(/[0-9](?:[^\p{L}0-9]{0,3}[0-9]){8,}/gu, '…')
     .trim();
   if (text.length > VENDOR_REASON_MAX) text = `${text.slice(0, VENDOR_REASON_MAX - 1).trimEnd()}…`;
   return /[\p{L}\p{N}]/u.test(text) ? text : undefined;
