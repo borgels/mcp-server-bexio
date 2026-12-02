@@ -31,7 +31,7 @@ function fakeBexio(overrides: Record<string, unknown> = {}) {
     'GET /2.0/kb_offer/5': { id: 5, kb_item_status_id: 2, contact_id: 21, user_id: 7 },
     'GET /2.0/contact/21': { id: 21, contact_type_id: 1, name_1: 'Muster AG', street_name: 'Bahnhofstrasse', house_number: '1', postcode: '8000', city: 'Zürich', mail: 'buchhaltung@eksempel.test', user_id: 7, owner_id: 7 },
     'GET /2.0/contact/22': { id: 22, contact_type_id: 2, name_1: 'Muster', name_2: 'Anna', mail: null, user_id: 7, owner_id: 7 },
-    [`GET /4.0/purchase/bills/${g(1)}`]: { id: g(1), status: 'DRAFT', supplier_id: 21, contact_partner_id: 7, bill_date: '2026-02-01', due_date: '2026-03-01', manual_amount: false, amount_calc: 99.95, currency_code: 'CHF', item_net: false, attachment_ids: [], address: { lastname_company: 'Muster AG', type: 'COMPANY' }, line_items: [{ id: g(50), position: 0, amount: 99.95, tax_calc: 7.4 }], discounts: [] },
+    [`GET /4.0/purchase/bills/${g(1)}`]: { id: g(1), document_no: 'LR-00001', status: 'DRAFT', supplier_id: 21, contact_partner_id: 7, bill_date: '2026-02-01', due_date: '2026-03-01', manual_amount: false, amount_calc: 99.95, currency_code: 'CHF', item_net: false, attachment_ids: [], address: { lastname_company: 'Muster AG', type: 'COMPANY' }, line_items: [{ id: g(50), position: 0, amount: 99.95, tax_calc: 7.4, booking_account_id: 4200 }], discounts: [] },
     [`GET /4.0/purchase/bills/${g(2)}`]: { id: g(2), status: 'BOOKED', supplier_id: 21, currency_code: 'EUR', exchange_rate: 0.95, pending_amount: 200 },
     [`GET /4.0/purchase/bills/${g(3)}`]: { id: g(3), status: 'DRAFT', supplier_id: 21, currency_code: 'CHF', payment: { type: 'IBAN', iban: 'CH9300762011623852957', amount: 10 }, line_items: [], discounts: [] },
     'GET /4.0/purchase/outgoing-payments': { data: [{ id: g(40), payment_type: 'IBAN', amount: 10, receiver_iban: 'CH9300762011623852957', receiver_name: 'Muster AG' }], paging: { page: 1 } },
@@ -205,6 +205,7 @@ describe('bills from suppliers', () => {
     expect(writes()[0]).toMatchObject({ method: 'PUT', path: `/4.0/purchase/bills/${g(1)}` });
     // Every field bexio requires on a full update, and the line that stays keeps its id.
     expect(writes()[0]?.body).toEqual({
+      document_no: 'LR-00001',
       supplier_id: 21,
       vendor_ref: 'R-78',
       contact_partner_id: 7,
@@ -217,9 +218,81 @@ describe('bills from suppliers', () => {
       split_into_line_items: false,
       attachment_ids: [],
       address: { lastname_company: 'Muster AG', type: 'COMPANY' },
-      line_items: [{ id: g(50), position: 0, amount: 99.95 }],
+      line_items: [{ id: g(50), position: 0, amount: 99.95, booking_account_id: 4200 }],
       discounts: [],
     });
+  });
+
+  it('books a draft bill only with what bexio needs to book it, and says what is missing before sending anything', async () => {
+    const draft = (changes: Record<string, unknown>) =>
+      fakeBexio({ [`GET /4.0/purchase/bills/${g(1)}`]: { id: g(1), document_no: 'LR-00001', status: 'DRAFT', bill_date: '2026-02-01', due_date: '2026-03-01', line_items: [{ id: g(50), position: 0, amount: 10, booking_account_id: 4200 }], ...changes } });
+    for (const [changes, words] of [
+      [{ document_no: null }, 'no document number'],
+      [{ line_items: [{ id: g(50), position: 0, amount: 10 }] }, 'line 1 has no expense account'],
+      [{ due_date: '2026-01-01' }, 'due date is before the bill date'],
+    ] as const) {
+      const { result, text, writes } = await call('book_bill', { billId: g(1) }, draft(changes));
+      expect(result.isError).toBe(true);
+      expect(text).toMatch(/^Refused: /);
+      expect(text).toContain(words);
+      expect(writes()).toHaveLength(0);
+    }
+    const { result, writes } = await call('book_bill', { billId: g(1) }, draft({}));
+    expect(result.isError).toBeUndefined();
+    expect(writes()).toEqual([{ method: 'PUT', path: `/4.0/purchase/bills/${g(1)}/bookings/BOOKED`, body: {} }]);
+  });
+
+  it('gives bexio’s own reason when it refuses a change, cleaned, and never on a read', async () => {
+    const refusing = (status: number, body: unknown) => {
+      const fake = fakeBexio();
+      const inner = fake.fetchImpl.getMockImplementation()!;
+      fake.fetchImpl.mockImplementation(async (input, init) => {
+        if ((init?.method ?? 'GET') === 'GET') return inner(input, init);
+        await inner(input, init);
+        return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+      });
+      return fake;
+    };
+    const { result, text } = await call(
+      'book_bill',
+      { billId: g(1) },
+      refusing(400, { error_code: 400, message: "'tax_id' must be null when Bill is not subject to Vat", errors: [{ iban: { message: 'CH93 0076 2011 6238 5295 7 is <b>"wrong"</b>' } }] }),
+    );
+    expect(result.isError).toBe(true);
+    expect(text).toContain("bexio's reason");
+    expect(text).toContain("'tax_id' must be null when Bill is not subject to Vat");
+    expect(result.failure).toMatchObject({ httpStatus: 400, bexioReason: expect.stringContaining('not subject to Vat') });
+    expect(JSON.stringify(result)).not.toContain('2011');
+    expect(JSON.stringify(result)).not.toContain('<b>');
+    expect(JSON.stringify(result)).not.toContain('wrong\\"');
+    // A 3.0 validation answer: the fields with their messages.
+    const entry = await call(
+      'create_manual_entry',
+      { type: 'single', date: '2026-02-01', lines: [{ debitAccountId: 1, creditAccountId: 2, amount: '10.00' }] },
+      refusing(422, { error_code: 422, message: 'validation failed', errors: [{ creditAccountId: { type: 'model', message: "A 'Account' with id 2 does not exist" } }] }),
+    );
+    expect(entry.result.failure?.bexioReason).toBe("validation failed; creditAccountId: A 'Account' with id 2 does not exist");
+    // A bank number however it is spaced, and digits from other scripts, never come through.
+    for (const spaced of ['IBAN CH93  0076  2011  6238  5295  7', 'IBAN CH93, 0076, 2011, 6238, 5295, 7', 'IBAN CH93<b>0076</b>2011<i>6238</i>52957', 'IBAN ٠٠٧٦٢٠١١٦٢٣٨']) {
+      const spacedResult = await call('book_bill', { billId: g(1) }, refusing(400, { message: spaced }));
+      expect(JSON.stringify(spacedResult.result), spaced).not.toMatch(/2011|6238|٢٠١١/);
+    }
+    // A read that bexio refuses with 422 has our text only.
+    const read = fakeBexio();
+    const readInner = read.fetchImpl.getMockImplementation()!;
+    read.fetchImpl.mockImplementation(async (input, init) => {
+      if (new URL(String(input)).pathname === '/2.0/contact/21') {
+        return new Response(JSON.stringify({ message: 'Customer Jane Doe is invalid' }), { status: 422, headers: { 'content-type': 'application/json' } });
+      }
+      return readInner(input, init);
+    });
+    const readResult = await call('get_contact', { contactId: 21 }, read);
+    expect(JSON.stringify(readResult.result)).not.toContain('Jane Doe');
+    expect(readResult.result.failure).toEqual({ httpStatus: 422 });
+    // A refusal that is not a 400, 409 or 422 has our text only.
+    const forbidden = await call('book_bill', { billId: g(1) }, refusing(403, { message: 'Customer Jane Doe may not' }));
+    expect(JSON.stringify(forbidden.result)).not.toContain('Jane Doe');
+    expect(forbidden.result.failure).toEqual({ httpStatus: 403 });
   });
 
   it('works the amount out again when the lines of a draft bill are replaced', async () => {
@@ -320,10 +393,164 @@ describe('the chart of accounts, taxes and bank accounts read as a person reads 
     expect(taxes[0]).toMatchObject({ code: 'UN81', digit: '303', value: 8.1, type: 'sales_tax' });
   });
 
+  it('never gives a tax’s internal key as its code, and names a bank account by its kind when bexio’s name is a key', async () => {
+    const fake = fakeBexio({
+      'GET /3.0/taxes': [{ id: 7, name: 'lib.model.tax.ch.sales_tax_303.name', code: 'lib.model.tax.ch.sales_tax_303.code', digit: '303', type: 'sales_tax', value: 8.1 }],
+      'GET /3.0/banking/accounts': [
+        { id: 11, name: 'lib.model.bank_account.cash.name', type: 'cash', currency_code: 'CHF' },
+        { id: 12, name: 'Geschäftskonto', type: 'bank' },
+      ],
+    });
+    const taxes = await call('list_taxes', {}, fake);
+    expect(JSON.stringify(taxes.result.structuredContent)).not.toContain('lib.model');
+    expect(taxes.result.structuredContent).toMatchObject({ taxes: [{ id: 7, name: '8.1% sales tax (303)' }] });
+    const banks = await call('list_bank_accounts', {}, fake);
+    expect(JSON.stringify(banks.result.structuredContent)).not.toContain('lib.model');
+    expect(banks.result.structuredContent).toMatchObject({ bankAccounts: [{ id: 11, name: 'Cash CHF' }, { id: 12, name: 'Geschäftskonto' }] });
+  });
+
   it('gives a bank account’s type as bexio sends it', async () => {
     const fake = fakeBexio({ 'GET /3.0/banking/accounts': [{ id: 11, name: 'Kasse', type: 'cash', currency_id: 1, account_id: 76 }, { id: 12, name: 'Geschäftskonto', type: 'bank', currency_id: 1, account_id: 77 }] });
     const { result } = await call('list_bank_accounts', {}, fake);
     expect(result.structuredContent).toMatchObject({ bankAccounts: [{ id: 11, type: 'cash' }, { id: 12, type: 'bank' }] });
+  });
+});
+
+describe('lines of a document, and cancelling an invoice', () => {
+  const draftWithLines = () =>
+    fakeBexio({
+      'GET /2.0/kb_invoice/3': {
+        id: 3,
+        kb_item_status_id: 7,
+        contact_id: 21,
+        user_id: 7,
+        total: '0.00',
+        positions: [
+          { id: 101, type: 'KbPositionCustom', text: 'Beratung', amount: '2.000000', unit_price: '150.000000', tax_id: 16, account_id: 3200, unit_id: 1 },
+          { id: 102, type: 'KbPositionText', text: 'Danke', show_pos_nr: false },
+          { id: 103, type: 'KbPositionSubtotal', text: 'Zwischentotal' },
+        ],
+      },
+    });
+
+  it('adds, changes and removes lines of a draft invoice in one call, keeping what a changed line does not give', async () => {
+    const { result, text, writes } = await call(
+      'change_invoice_lines',
+      {
+        invoiceId: 3,
+        changes: [
+          { action: 'update', positionId: 101, unitPrice: '160' },
+          { action: 'add', type: 'custom', text: 'Fahrt', unitPrice: '40.00', taxId: 16 },
+          { action: 'remove', positionId: 103 },
+          { action: 'update', positionId: 102, text: 'Vielen Dank' },
+        ],
+      },
+      draftWithLines(),
+    );
+    expect(result.isError, text).toBeUndefined();
+    expect(writes()).toEqual([
+      { method: 'POST', path: '/2.0/kb_invoice/3/kb_position_custom/101', body: { amount: '2.000000', unit_id: 1, account_id: 3200, tax_id: 16, text: 'Beratung', unit_price: '160.00' } },
+      { method: 'POST', path: '/2.0/kb_invoice/3/kb_position_custom', body: { text: 'Fahrt', amount: '1', unit_price: '40.00', tax_id: 16 } },
+      { method: 'DELETE', path: '/2.0/kb_invoice/3/kb_position_subtotal/103', body: undefined },
+      { method: 'POST', path: '/2.0/kb_invoice/3/kb_position_text/102', body: { text: 'Vielen Dank', show_pos_nr: false } },
+    ]);
+    expect(result.structuredContent).toMatchObject({ complete: true, done: [{ action: 'update', positionId: 101, before: { unit_price: '150.000000' } }, { action: 'add' }, { action: 'remove' }, { action: 'update' }] });
+  });
+
+  it('checks every line change against the document before anything is sent', async () => {
+    for (const [changes, words] of [
+      [[{ action: 'update', positionId: 999, text: 'x' }], 'no line with positionId 999'],
+      [[{ action: 'update', positionId: 103, text: 'x' }], 'only a line with your own text'],
+      [[{ action: 'update', positionId: 102, unitPrice: '1.00' }], 'a text line only has a text'],
+    ] as const) {
+      const { result, text, writes } = await call('change_invoice_lines', { invoiceId: 3, changes: [...changes] }, draftWithLines());
+      expect(result.isError).toBe(true);
+      expect(text).toContain(words);
+      expect(writes()).toHaveLength(0);
+    }
+    for (const [changes, words] of [
+      [[{ action: 'add', text: 'x', unitPrice: '1.00' }], 'needs a type'],
+      [[{ action: 'remove', positionId: 101, text: 'x' }], 'remove takes only the positionId'],
+      [[{ action: 'update', positionId: 101 }], 'at least one field'],
+      [[{ action: 'update', positionId: 101, type: 'text', text: 'x' }], 'cannot be changed'],
+      [[{ action: 'remove', positionId: 101 }, { action: 'remove', positionId: 101 }], 'named twice'],
+    ] as const) {
+      const { result, text, calls } = await call('change_invoice_lines', { invoiceId: 3, changes: [...changes] } as never, draftWithLines());
+      expect(result.isError).toBe(true);
+      expect(text).toContain(words);
+      expect(calls).toHaveLength(0);
+    }
+    const issued = await call('change_invoice_lines', { invoiceId: 8, changes: [{ action: 'remove', positionId: 1 }] });
+    expect(issued.text).toMatch(/^Refused: the invoice is pending/);
+    expect(issued.writes()).toHaveLength(0);
+  });
+
+  it('stops at the first line bexio refuses, and says what was done and what was not sent', async () => {
+    const fake = draftWithLines();
+    const inner = fake.fetchImpl.getMockImplementation()!;
+    fake.fetchImpl.mockImplementation(async (input, init) => {
+      const answer = await inner(input, init);
+      return new URL(String(input)).pathname.endsWith('/kb_position_text/102')
+        ? new Response(JSON.stringify({ error_code: 422, message: 'text is too long' }), { status: 422, headers: { 'content-type': 'application/json' } })
+        : answer;
+    });
+    const { result, writes } = await call(
+      'change_invoice_lines',
+      { invoiceId: 3, changes: [{ action: 'remove', positionId: 103 }, { action: 'update', positionId: 102, text: 'y' }, { action: 'remove', positionId: 101 }] },
+      fake,
+    );
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent).toMatchObject({ complete: false, done: [{ action: 'remove', positionId: 103 }], stoppedAtLine: 2, notSent: 1 });
+    expect(JSON.stringify(result.structuredContent)).toContain('text is too long');
+    expect(writes()).toHaveLength(2);
+  });
+
+  it('says every change was done when only the read of the new totals fails, so nothing is sent twice', async () => {
+    const fake = draftWithLines();
+    const inner = fake.fetchImpl.getMockImplementation()!;
+    let sent = false;
+    fake.fetchImpl.mockImplementation(async (input, init) => {
+      const method = init?.method ?? 'GET';
+      if (method !== 'GET') sent = true;
+      if (method === 'GET' && sent) return new Response('{}', { status: 503, headers: { 'content-type': 'application/json' } });
+      return inner(input, init);
+    });
+    const { result } = await call('change_invoice_lines', { invoiceId: 3, changes: [{ action: 'remove', positionId: 103 }] }, fake);
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent).toMatchObject({ complete: true, done: [{ action: 'remove', positionId: 103 }], totals: null });
+  });
+
+  it('cancels an issued invoice that is not paid, and never a draft or a paid one', async () => {
+    const fake = fakeBexio();
+    const inner = fake.fetchImpl.getMockImplementation()!;
+    let canceled = false;
+    fake.fetchImpl.mockImplementation(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/2.0/kb_invoice/8/cancel') canceled = true;
+      if (path === '/2.0/kb_invoice/8' && canceled) {
+        await inner(input, init);
+        return Response.json({ id: 8, kb_item_status_id: 19, contact_id: 21, user_id: 7, document_nr: 'RE-00008' });
+      }
+      return inner(input, init);
+    });
+    const { result, writes } = await call('cancel_invoice', { invoiceId: 8 }, fake);
+    expect(result.isError).toBeUndefined();
+    expect(writes()).toEqual([{ method: 'POST', path: '/2.0/kb_invoice/8/cancel', body: {} }]);
+    expect(result.structuredContent).toMatchObject({ canceled: true, status: 'canceled', documentNr: 'RE-00008' });
+    for (const invoiceId of [3, 9, 19]) {
+      const refused = await call('cancel_invoice', { invoiceId });
+      expect(refused.text).toMatch(/^Refused: the invoice is /);
+      expect(refused.writes()).toHaveLength(0);
+    }
+  });
+
+  it('says why an invoice with taxed lines has no tax', async () => {
+    const fake = fakeBexio({ 'POST /2.0/kb_invoice': { id: 30, kb_item_status_id: 7, total_taxes: '0.00', mwst_type: 0 } });
+    const { result } = await call('create_invoice', { contactId: 21, lines: [{ type: 'custom', text: 'Beratung', unitPrice: '100.00', taxId: 16 }] }, fake);
+    expect(result.structuredContent).toMatchObject({ taxNote: expect.stringContaining('not registered for VAT') });
+    const taxed = fakeBexio({ 'POST /2.0/kb_invoice': { id: 30, kb_item_status_id: 7, total_taxes: '8.10' } });
+    const ok = await call('create_invoice', { contactId: 21, lines: [{ type: 'custom', text: 'Beratung', unitPrice: '100.00', taxId: 16 }] }, taxed);
+    expect(ok.result.structuredContent).not.toHaveProperty('taxNote');
   });
 });
 
@@ -395,11 +622,28 @@ describe('sales documents, contacts, time and searches', () => {
     }
   });
 
-  it('keeps the fields bexio needs on a change of a contact', async () => {
+  it('sends the whole contact again on a change, so only the fields given differ', async () => {
     const { result, writes } = await call('update_contact', { contactId: 21, email: 'ny@eksempel.test', city: null });
     expect(result.isError).toBeUndefined();
-    expect(writes()[0]?.body).toEqual({ contact_type_id: 1, name_1: 'Muster AG', user_id: 7, owner_id: 7, mail: 'ny@eksempel.test', city: null });
+    expect(writes()[0]?.body).toEqual({
+      contact_type_id: 1,
+      name_1: 'Muster AG',
+      street_name: 'Bahnhofstrasse',
+      house_number: '1',
+      postcode: '8000',
+      user_id: 7,
+      owner_id: 7,
+      mail: 'ny@eksempel.test',
+      city: null,
+    });
     expect(result.structuredContent).toMatchObject({ before: { mail: 'buchhaltung@eksempel.test', city: 'Zürich' } });
+    // Only the house number: the street goes with it, as bexio requires.
+    const house = await call('update_contact', { contactId: 21, houseNumber: '7a' });
+    expect(house.writes()[0]?.body).toMatchObject({ street_name: 'Bahnhofstrasse', house_number: '7a', name_1: 'Muster AG', city: 'Zürich' });
+    // No bank details can be given.
+    const iban = await call('update_contact', { contactId: 21, iban: 'CH9300762011623852957' } as never);
+    expect(iban.result.isError).toBe(true);
+    expect(iban.writes()).toHaveLength(0);
   });
 
   it('registers time as a duration on a date', async () => {

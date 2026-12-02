@@ -489,11 +489,12 @@ export async function listTaxes(
   const taxes = rows(await client.get('/3.0/taxes', { scope: input.scope, types: input.types, date: input.date, ...paging({ ...input, limit: input.limit ?? 500 }) }));
   return {
     taxes: taxes.map(tax => {
-      // Neither of bexio's two names is given on when it is an internal key.
-      const { name: _internal, display_name: shown, ...rest } = tax;
+      // None of bexio's names is given on when it is an internal key ("lib.model.tax.ch.sales_tax_303.code").
+      const { name: _internal, display_name: shown, code, ...rest } = tax;
       const name = taxName(tax);
       const display = typeof shown === 'string' && INTERNAL_NAME.test(shown.trim()) ? {} : shown === undefined ? {} : { display_name: shown };
-      return name === undefined ? { ...rest, ...display } : { ...rest, ...display, name };
+      const ownCode = typeof code === 'string' && INTERNAL_NAME.test(code.trim()) ? {} : code === undefined ? {} : { code };
+      return name === undefined ? { ...rest, ...ownCode, ...display } : { ...rest, ...ownCode, ...display, name };
     }),
   };
 }
@@ -532,7 +533,8 @@ export function taxName(tax: Json): string | undefined {
   const digit = typeof tax.digit === 'number' && Number.isSafeInteger(tax.digit) ? String(tax.digit) : tax.digit;
   const form = typeof digit === 'string' && /^\d{3}(?:\.\d{3})?$/.test(digit) ? digit : undefined;
   const code = typeof tax.code === 'string' && /^[A-Za-z0-9]{1,20}$/.test(tax.code) ? tax.code : undefined;
-  const label = [rate, type].filter(Boolean).join(' ') || code;
+  // Without a rate, type or code, the digit on the VAT form alone still names the tax.
+  const label = [rate, type].filter(Boolean).join(' ') || code || (form ? 'tax' : undefined);
   if (!label) return undefined;
   return form ? `${label} (${form})` : label;
 }
@@ -540,13 +542,33 @@ export function taxName(tax: Json): string | undefined {
 // ---------------------------------------------------------------------------
 // Banking (read only)
 
+/** bexio's kinds of bank account in words. */
+const BANK_TYPE_WORDS: Readonly<Record<string, string>> = { bank: 'Bank account', cash: 'Cash' };
+
+/**
+ * A bank account with a name a person can read. bexio gives some accounts an internal key as their name
+ * ("lib.model.bank_account.cash.name"); such a name is replaced by the kind of account and its currency
+ * ("Cash CHF"), or left out when neither is known.
+ */
+export function readableBankAccount(account: Json): Json {
+  const name = account.name;
+  if (typeof name !== 'string' || !INTERNAL_NAME.test(name.trim())) return account;
+  const { name: _internal, ...rest } = account;
+  const type = typeof account.type === 'string' ? BANK_TYPE_WORDS[account.type.toLowerCase()] : undefined;
+  const currency = typeof account.currency_code === 'string' && /^[A-Z]{3}$/.test(account.currency_code) ? account.currency_code : undefined;
+  const readable = [type ?? (currency ? 'Account' : undefined), currency].filter(Boolean).join(' ');
+  return readable === '' ? rest : { ...rest, name: readable };
+}
+
 export async function listBankAccounts(client: UpstreamClient, input: PageInput): Promise<Json> {
-  return { bankAccounts: rows(await client.get('/3.0/banking/accounts', paging(input))) };
+  return { bankAccounts: rows(await client.get('/3.0/banking/accounts', paging(input))).map(readableBankAccount) };
 }
 
 export async function getBankAccount(client: UpstreamClient, input: { bankAccountId: number }): Promise<Json> {
   return {
-    bankAccount: oneRecord(await client.get(idPath('/3.0/banking/accounts', input.bankAccountId, 'bankAccountId')), input.bankAccountId),
+    bankAccount: readableBankAccount(
+      oneRecord(await client.get(idPath('/3.0/banking/accounts', input.bankAccountId, 'bankAccountId')), input.bankAccountId),
+    ),
   };
 }
 

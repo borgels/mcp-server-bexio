@@ -193,9 +193,12 @@ describe('gateway export', () => {
       'delete_invoice_draft',
       'delete_quote_draft',
     ]);
-    // Nothing that changes the chart of accounts, taxes, users, settings or bank accounts, or cancels.
+    // Nothing that changes the chart of accounts, taxes, users, settings or bank accounts, or reverts or cancels; the one
+    // cancel is of an issued invoice, which keeps it with its number and history (marked canceled).
     for (const tool of bexioGatewayTools) {
-      if (tool.riskLevel !== 'read') expect(tool.name).not.toMatch(/account|tax|user|setting|cancel|revert|bank_payment/);
+      if (tool.riskLevel !== 'read' && tool.name !== 'cancel_invoice') {
+        expect(tool.name).not.toMatch(/account|tax|user|setting|cancel|revert|bank_payment/);
+      }
     }
     const ajv = new Ajv({ strict: true });
     for (const tool of bexioGatewayTools) {

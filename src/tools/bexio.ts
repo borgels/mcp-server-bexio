@@ -56,6 +56,10 @@ import {
   acceptQuote,
   archiveProject,
   bookBill,
+  cancelInvoice,
+  changeInvoiceLines,
+  changeOrderLines,
+  changeQuoteLines,
   createBill,
   createContact,
   createInvoice,
@@ -143,6 +147,7 @@ export type BexioChangeAction =
   | 'convert'
   | 'archive'
   | 'book'
+  | 'cancel'
   | 'upload';
 
 /** The kind of record a write tool touches. */
@@ -288,6 +293,52 @@ const position = z.strictObject({
 });
 const lines = z.array(position).min(1).max(150);
 
+/** One change of a line on a document: add a line, change fields of a line, or remove a line. */
+const lineChange = z.strictObject({
+  action: z.enum(['add', 'update', 'remove']).describe('add a new line at the end, update fields of a line, or remove a line.'),
+  positionId: id('The line to update or remove: its id in the positions of the document (get_invoice, get_quote, get_order).').optional(),
+  type: z.enum(['custom', 'item', 'text']).optional().describe('For add only: custom (your own text and price), item (an item) or text (a text line without price).'),
+  text: text(5000).optional().describe('The line text.'),
+  quantity: quantity.optional().describe('Quantity.'),
+  unitPrice: amount.optional().describe('Price per unit, e.g. "120.00".'),
+  itemId: id('The item (list_items), for an item line.').optional(),
+  unitId: id('The unit (list_settings units).').optional(),
+  accountId: id('The revenue account (list_accounts).').optional(),
+  taxId: id('The tax (list_taxes with scope active and types sales_tax).').optional(),
+  discountPercent: percent.optional().describe('Discount in percent.'),
+});
+/** At most this many line changes in one call. */
+const MAX_LINE_CHANGES = 50;
+const lineChanges = z
+  .array(lineChange)
+  .min(1)
+  .max(MAX_LINE_CHANGES)
+  .describe(`The changes, done in this order, at most ${MAX_LINE_CHANGES}. Each line is changed in bexio as it comes; if one is refused, the ones before it stay done and the rest are not sent.`);
+
+/** Every change of a line has what its action needs, and names a line at most once. */
+function lineChangesCheck(input: Record<string, unknown>): string | undefined {
+  const given = Array.isArray(input.changes) ? (input.changes as Array<Record<string, unknown>>) : [];
+  const named = new Set<number>();
+  for (const [index, change] of given.entries()) {
+    const at = `Line change ${index + 1}`;
+    const fields = ['text', 'quantity', 'unitPrice', 'itemId', 'unitId', 'accountId', 'taxId', 'discountPercent'].filter(key => change[key] !== undefined);
+    if (change.action === 'add') {
+      if (change.positionId !== undefined) return `${at}: a new line has no positionId.`;
+      if (change.type === undefined) return `${at}: a new line needs a type.`;
+      const refusal = linesCheck({ lines: [{ ...change, action: undefined, positionId: undefined }] });
+      if (refusal) return `${at}: ${refusal}`;
+      continue;
+    }
+    if (change.positionId === undefined) return `${at}: ${String(change.action)} needs the positionId of the line.`;
+    if (change.type !== undefined) return `${at}: the type of a line cannot be changed; remove the line and add a new one.`;
+    if (named.has(change.positionId as number)) return `${at}: positionId ${String(change.positionId)} is named twice.`;
+    named.add(change.positionId as number);
+    if (change.action === 'remove' && fields.length > 0) return `${at}: remove takes only the positionId.`;
+    if (change.action === 'update' && fields.length === 0) return `${at}: give at least one field of the line to change.`;
+  }
+  return undefined;
+}
+
 /** Every line has what its type needs. */
 function linesCheck(input: Record<string, unknown>): string | undefined {
   const given = Array.isArray(input.lines) ? (input.lines as Array<Record<string, unknown>>) : [];
@@ -407,8 +458,8 @@ const entryLine = z.strictObject({
 const billLine = z.strictObject({
   amount: positiveAmount.describe('Amount, e.g. "1240.50".'),
   title: text(80).optional().describe('Text.'),
-  taxId: id('The input tax (list_taxes with types pre_tax).').optional(),
-  accountId: id('The expense account (list_accounts).').optional(),
+  taxId: id('The input tax (list_taxes with types pre_tax); leave it out when the company is not registered for VAT.').optional(),
+  accountId: id('The expense account (list_accounts); bexio needs one on every line to book the bill.').optional(),
 });
 
 const billShape = {
@@ -540,7 +591,7 @@ export const BEXIO_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'bexio_update_contact',
     title: 'Update contact (bexio)',
-    description: `Change fields of a contact; the answer holds the old values under before. ${WRITE_NOTE}`,
+    description: `Change fields of a contact; only the fields given change, the rest stay as they are. A contact has no bank details here: an IBAN or bank account cannot be set or changed. The answer holds the old values under before. ${WRITE_NOTE}`,
     inputShape: {
       contactId: id('The contact.'),
       kind: z.enum(['company', 'person']).optional().describe('A company or a person.'),
@@ -617,7 +668,7 @@ export const BEXIO_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'bexio_update_invoice_draft',
     title: 'Update draft invoice (bexio)',
-    description: `Change the header of an invoice that is a draft (contact, title, texts, dates, currency, bank account); refused once it is issued. Lines are not changed here. The answer holds the old values under before. ${WRITE_NOTE}`,
+    description: `Change the header of an invoice that is a draft (contact, title, texts, dates, currency, bank account); refused once it is issued. Only the fields given change. Lines are changed with change_invoice_lines. The answer holds the old values under before. ${WRITE_NOTE}`,
     inputShape: {
       invoiceId: id('The invoice.'),
       contactId: id('The customer.').optional(),
@@ -632,6 +683,28 @@ export const BEXIO_TOOLS: ToolDefinition[] = [
     change: change('update', 'invoice', { invoiceId: 'id', fields: 'fields' }),
     check: all(someChange('invoiceId'), input => period(input, 'validFrom', 'validTo')),
     handler: async (client, input) => updateInvoiceDraft(client, input),
+  }),
+  defineTool({
+    name: 'bexio_change_invoice_lines',
+    title: 'Change lines of draft invoice (bexio)',
+    description: `Add, change and remove lines on an invoice that is a draft, many in one call; refused once it is issued. A changed line keeps the fields not given. The answer lists what was done and the new totals. ${WRITE_NOTE}`,
+    inputShape: { invoiceId: id('The invoice.'), changes: lineChanges },
+    annotations: WRITE_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Changed invoice lines.',
+    upstream: [
+      READ('/2.0/kb_invoice/{invoiceId}'),
+      WRITE('POST', '/2.0/kb_invoice/{invoiceId}/kb_position_custom'),
+      WRITE('POST', '/2.0/kb_invoice/{invoiceId}/kb_position_article'),
+      WRITE('POST', '/2.0/kb_invoice/{invoiceId}/kb_position_text'),
+      WRITE('POST', '/2.0/kb_invoice/{invoiceId}/kb_position_custom/{positionId}'),
+      WRITE('POST', '/2.0/kb_invoice/{invoiceId}/kb_position_article/{positionId}'),
+      WRITE('POST', '/2.0/kb_invoice/{invoiceId}/kb_position_text/{positionId}'),
+      WRITE('DELETE', '/2.0/kb_invoice/{invoiceId}/{positionType}/{positionId}'),
+    ],
+    change: change('update', 'invoice', { invoiceId: 'id', changes: 'count' }),
+    check: lineChangesCheck,
+    handler: async (client, input) => changeInvoiceLines(client, input),
   }),
   defineTool({
     name: 'bexio_delete_invoice_draft',
@@ -656,6 +729,18 @@ export const BEXIO_TOOLS: ToolDefinition[] = [
     upstream: [READ('/2.0/kb_invoice/{invoiceId}'), WRITE('POST', '/2.0/kb_invoice/{invoiceId}/issue')],
     change: change('issue', 'invoice', { invoiceId: 'id' }),
     handler: async (client, input) => issueInvoice(client, input),
+  }),
+  defineTool({
+    name: 'bexio_cancel_invoice',
+    title: 'Cancel invoice (bexio)',
+    description: `Cancel an issued invoice that is not paid (pending, partly paid or unpaid), as bexio's cancel does: the invoice stays in bexio with its number and history, marked canceled, and is not deleted. A draft is deleted instead, and a paid invoice cannot be canceled. ${WRITE_NOTE}`,
+    inputShape: { invoiceId: id('The invoice.') },
+    annotations: WRITE_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: false,
+    summary: 'Canceled invoice.',
+    upstream: [READ('/2.0/kb_invoice/{invoiceId}'), WRITE('POST', '/2.0/kb_invoice/{invoiceId}/cancel')],
+    change: change('cancel', 'invoice', { invoiceId: 'id' }),
+    handler: async (client, input) => cancelInvoice(client, input),
   }),
   defineTool({
     name: 'bexio_mark_invoice_sent',
@@ -814,6 +899,28 @@ export const BEXIO_TOOLS: ToolDefinition[] = [
     handler: async (client, input) => updateQuoteDraft(client, input),
   }),
   defineTool({
+    name: 'bexio_change_quote_lines',
+    title: 'Change lines of draft quote (bexio)',
+    description: `Add, change and remove lines on a quote that is a draft, many in one call; refused once it is issued. A changed line keeps the fields not given. The answer lists what was done and the new totals. ${WRITE_NOTE}`,
+    inputShape: { quoteId: id('The quote.'), changes: lineChanges },
+    annotations: WRITE_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Changed quote lines.',
+    upstream: [
+      READ('/2.0/kb_offer/{quoteId}'),
+      WRITE('POST', '/2.0/kb_offer/{quoteId}/kb_position_custom'),
+      WRITE('POST', '/2.0/kb_offer/{quoteId}/kb_position_article'),
+      WRITE('POST', '/2.0/kb_offer/{quoteId}/kb_position_text'),
+      WRITE('POST', '/2.0/kb_offer/{quoteId}/kb_position_custom/{positionId}'),
+      WRITE('POST', '/2.0/kb_offer/{quoteId}/kb_position_article/{positionId}'),
+      WRITE('POST', '/2.0/kb_offer/{quoteId}/kb_position_text/{positionId}'),
+      WRITE('DELETE', '/2.0/kb_offer/{quoteId}/{positionType}/{positionId}'),
+    ],
+    change: change('update', 'quote', { quoteId: 'id', changes: 'count' }),
+    check: lineChangesCheck,
+    handler: async (client, input) => changeQuoteLines(client, input),
+  }),
+  defineTool({
     name: 'bexio_delete_quote_draft',
     title: 'Delete draft quote (bexio)',
     description: `Delete a quote that is a draft, checked right before the delete. ${WRITE_NOTE}`,
@@ -963,6 +1070,28 @@ export const BEXIO_TOOLS: ToolDefinition[] = [
     handler: async (client, input) => updateOrder(client, input),
   }),
   defineTool({
+    name: 'bexio_change_order_lines',
+    title: 'Change lines of order (bexio)',
+    description: `Add, change and remove lines on an order that is pending, many in one call; refused once it is partly or fully done. A changed line keeps the fields not given. The answer lists what was done and the new totals. ${WRITE_NOTE}`,
+    inputShape: { orderId: id('The order.'), changes: lineChanges },
+    annotations: WRITE_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Changed order lines.',
+    upstream: [
+      READ('/2.0/kb_order/{orderId}'),
+      WRITE('POST', '/2.0/kb_order/{orderId}/kb_position_custom'),
+      WRITE('POST', '/2.0/kb_order/{orderId}/kb_position_article'),
+      WRITE('POST', '/2.0/kb_order/{orderId}/kb_position_text'),
+      WRITE('POST', '/2.0/kb_order/{orderId}/kb_position_custom/{positionId}'),
+      WRITE('POST', '/2.0/kb_order/{orderId}/kb_position_article/{positionId}'),
+      WRITE('POST', '/2.0/kb_order/{orderId}/kb_position_text/{positionId}'),
+      WRITE('DELETE', '/2.0/kb_order/{orderId}/{positionType}/{positionId}'),
+    ],
+    change: change('update', 'order', { orderId: 'id', changes: 'count' }),
+    check: lineChangesCheck,
+    handler: async (client, input) => changeOrderLines(client, input),
+  }),
+  defineTool({
     name: 'bexio_create_invoice_from_order',
     title: 'Create invoice from order (bexio)',
     description: `Create a draft invoice with all open lines of a pending or partly done order. ${WRITE_NOTE}`,
@@ -1079,7 +1208,7 @@ export const BEXIO_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'bexio_book_bill',
     title: 'Book bill (bexio)',
-    description: `Book a bill from a supplier that is a draft: it goes into the accounts and waits to be paid. Nothing is paid. ${WRITE_NOTE}`,
+    description: `Book a bill from a supplier that is a draft: it goes into the accounts and waits to be paid. Nothing is paid. bexio books only a bill with a document number, an expense account on every line, a due date on or after the bill date and a bill date in an open business year; a company that is not registered for VAT takes no tax on the lines, and one on the net tax rate method takes only acquisition tax. When bexio refuses, its reason is in the answer. ${WRITE_NOTE}`,
     inputShape: { billId: uuid('The bill.') },
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
@@ -1355,7 +1484,7 @@ export const BEXIO_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'bexio_create_manual_entry',
     title: 'Create manual entry (bexio)',
-    description: `Book a manual entry in the accounts at once. single: one line with a debit and a credit account; group: several such lines; compound: lines with either a debit or a credit account that add up to the same amount on both sides. A booked entry is not changed or deleted here. ${WRITE_NOTE}`,
+    description: `Book a manual entry (journal entry, posting, Buchung) in the accounts at once. single: one line with a debit and a credit account; group: several such lines; compound: lines with either a debit or a credit account that add up to the same amount on both sides. A booked entry is not changed or deleted here. ${WRITE_NOTE}`,
     inputShape: {
       type: z.enum(['single', 'compound', 'group']).describe('single, compound or group.'),
       date: dateSchema.describe('Booking date, YYYY-MM-DD.'),

@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.2.0
+
+Found when a bookkeeper's everyday work was tried through an AI app against a bexio test company.
+
+- A change bexio refuses as invalid (HTTP 400, 409 or 422) now carries bexio's own reason, cleaned, in the error text
+  and as `failure.bexioReason`, so the caller can put the change right (README, (b)).
+- `update_bill_draft` keeps the bill's document number (`document_no`); before, a change dropped it, and a bill without
+  one cannot be booked.
+- `book_bill` checks what bexio needs to book a bill and can be seen on it (a document number, an expense account on
+  every line, a due date on or after the bill date) before it sends anything, and its description lists bexio's rules.
+- `update_contact` sends the whole contact again with only the fields given changed: bexio checks an edit against what
+  is sent, so a house number alone was refused. A change of a draft invoice, quote or order sends every writable field
+  of the document again the same way.
+- New `change_invoice_lines`, `change_quote_lines` and `change_order_lines`: add, change and remove up to 50 lines of
+  a draft invoice or quote, or a pending order, in one call (#6). A changed line keeps what is not given. Each change is
+  checked against the document first; if bexio refuses one, the ones before stay done and the rest are not sent.
+- New `cancel_invoice`: bexio's cancel of an issued invoice that is not paid. The invoice stays, with its number and
+  history, marked canceled (#7).
+- `list_taxes` leaves out a tax `code` that is an internal key (`lib.model.tax.ch.….code`). `list_bank_accounts` and
+  `get_bank_account` name an account whose bexio name is an internal key by its kind and currency (`Cash CHF`).
+- `create_invoice`, `create_quote` and `create_order` say in `taxNote` why bexio added no VAT to taxed lines (most
+  likely a company that is not registered for VAT in bexio).
+- `create_manual_entry` is described as a journal entry too, so it is found by that name.
+
 ## 0.1.1
 
 Found when the tools were first run against a bexio test company (#23).
