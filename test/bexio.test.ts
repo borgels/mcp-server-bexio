@@ -622,24 +622,22 @@ describe('sales documents, contacts, time and searches', () => {
     }
   });
 
-  it('sends the whole contact again on a change, so only the fields given differ', async () => {
+  it('sends only the fields a contact change gives, and the street with a house number', async () => {
     const { result, writes } = await call('update_contact', { contactId: 21, email: 'ny@eksempel.test', city: null });
     expect(result.isError).toBeUndefined();
-    expect(writes()[0]?.body).toEqual({
-      contact_type_id: 1,
-      name_1: 'Muster AG',
-      street_name: 'Bahnhofstrasse',
-      house_number: '1',
-      postcode: '8000',
-      user_id: 7,
-      owner_id: 7,
-      mail: 'ny@eksempel.test',
-      city: null,
-    });
+    expect(writes()[0]?.body).toEqual({ mail: 'ny@eksempel.test', city: null });
     expect(result.structuredContent).toMatchObject({ before: { mail: 'buchhaltung@eksempel.test', city: 'Zürich' } });
-    // Only the house number: the street goes with it, as bexio requires.
+    // The street alone: nothing else of the contact is sent again (bexio refused the whole contact with 422).
+    const street = await call('update_contact', { contactId: 21, street: 'Seeweg' });
+    expect(street.writes()[0]?.body).toEqual({ street_name: 'Seeweg' });
+    // Only the house number or an address addition: the street goes with it, as bexio requires.
     const house = await call('update_contact', { contactId: 21, houseNumber: '7a' });
-    expect(house.writes()[0]?.body).toMatchObject({ street_name: 'Bahnhofstrasse', house_number: '7a', name_1: 'Muster AG', city: 'Zürich' });
+    expect(house.writes()[0]?.body).toEqual({ street_name: 'Bahnhofstrasse', house_number: '7a' });
+    const addition = await call('update_contact', { contactId: 21, addressAddition: 'Gebäude C', street: 'Seeweg' });
+    expect(addition.writes()[0]?.body).toEqual({ street_name: 'Seeweg', address_addition: 'Gebäude C' });
+    // A house number cleared needs no street.
+    const cleared = await call('update_contact', { contactId: 21, houseNumber: null });
+    expect(cleared.writes()[0]?.body).toEqual({ house_number: null });
     // No bank details can be given.
     const iban = await call('update_contact', { contactId: 21, iban: 'CH9300762011623852957' } as never);
     expect(iban.result.isError).toBe(true);
