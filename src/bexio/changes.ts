@@ -111,6 +111,12 @@ export interface DocumentInput {
 }
 
 const TAX_MODE = { including: 0, excluding: 1, exempt: 2 } as const;
+/**
+ * bexio's mwst_is_net for each tax mode. With mwst_type 0 ("including taxes") bexio still adds the tax to the prices
+ * unless mwst_is_net is false, so a document made with including prices of 1.00 came to 1.10. It is sent with every
+ * tax mode, so a mode set again never keeps the other mode's value.
+ */
+const TAX_IS_NET = { including: false, excluding: true, exempt: true } as const;
 
 /** The bexio field each document input sets. */
 const DOCUMENT_FIELDS: Record<string, string> = {
@@ -147,6 +153,7 @@ function documentBody(input: DocumentInput, validToField: 'is_valid_to' | 'is_va
     bank_account_id: input.bankAccountId,
     payment_type_id: input.paymentTypeId,
     mwst_type: input.taxMode === undefined ? undefined : TAX_MODE[input.taxMode],
+    mwst_is_net: input.taxMode === undefined ? undefined : TAX_IS_NET[input.taxMode],
     is_valid_from: input.validFrom,
     ...(validToField ? { [validToField]: input.validTo } : {}),
     reference: input.reference,

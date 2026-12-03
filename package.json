@@ -1,6 +1,6 @@
 {
   "name": "mcp-server-bexio",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "mcpName": "io.github.borgels/mcp-server-bexio",
   "description": "Unofficial MCP server for the bexio API: contacts, invoices, quotes, orders, supplier bills, items, projects, time, accounting and files.",
   "type": "module",

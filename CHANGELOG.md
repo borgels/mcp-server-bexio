@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.2
+
+Found when a bookkeeper's everyday work was tried through an AI app.
+
+- `list_invoices` with status `unpaid` finds every issued invoice not paid yet: bexio's pending, partly paid and
+  unpaid (overdue) together. Before, it asked bexio for its status 31 alone, so a pending invoice past its due date was
+  not found. The other statuses find only themselves. A page beyond 2000 invoices is refused for `unpaid`; narrow the
+  list by date or contact.
+- `taxMode: including` sends `mwst_is_net: false` with `mwst_type: 0`, so bexio takes the prices on the lines as
+  including VAT. Before, bexio added VAT on top (1.00 became 1.10). `excluding` and `exempt` send `mwst_is_net: true`.
+- A custom line needs a `taxId`, also on a document exempt from tax (then a 0% tax): bexio refuses a line without one.
+  It is checked before anything is sent, on created documents and on lines added with `change_*_lines`. An item line
+  keeps the tax of the item.
+
 ## 0.2.1
 
 - `update_contact` sends only the fields the change gives again, as 0.1 did. Sending the whole contact again (0.2.0)
