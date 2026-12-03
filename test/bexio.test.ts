@@ -606,12 +606,44 @@ describe('sales documents, contacts, time and searches', () => {
       user_id: 7,
       title: 'Beratung',
       mwst_type: 1,
+      mwst_is_net: true,
       positions: [
         { type: 'KbPositionCustom', text: 'Beratung', amount: '2.5', unit_price: '150.00', account_id: 3200, tax_id: 16 },
         { type: 'KbPositionArticle', article_id: 12, amount: '1' },
         { type: 'KbPositionText', text: 'Danke', show_pos_nr: false },
       ],
     });
+  });
+
+  it('sends prices that include VAT as gross (mwst_is_net false), so bexio adds no VAT on top', async () => {
+    const line = { type: 'custom', text: 'Beratung', unitPrice: '1.00', taxId: 16 };
+    const including = await call('create_invoice', { contactId: 21, taxMode: 'including', lines: [line] });
+    expect(including.writes()[0]?.body).toMatchObject({ mwst_type: 0, mwst_is_net: false });
+    const exempt = await call('create_quote', { contactId: 21, taxMode: 'exempt', lines: [line] });
+    expect(exempt.writes()[0]?.body).toMatchObject({ mwst_type: 2, mwst_is_net: true });
+    // A draft whose prices were net becomes gross when the change says including.
+    const changed = await call('update_invoice_draft', { invoiceId: 3, taxMode: 'including' });
+    expect(changed.writes()[0]?.body).toMatchObject({ mwst_type: 0, mwst_is_net: false });
+    // No tax mode given: bexio's own setting stays, nothing about tax is sent.
+    const none = await call('create_invoice', { contactId: 21, lines: [line] });
+    expect(none.writes()[0]?.body).not.toHaveProperty('mwst_type');
+    expect(none.writes()[0]?.body).not.toHaveProperty('mwst_is_net');
+  });
+
+  it('refuses a custom line without a tax before anything is sent, also on a document exempt from tax', async () => {
+    for (const [tool, input] of [
+      ['create_invoice', { contactId: 21, taxMode: 'exempt', lines: [{ type: 'custom', text: 'Beratung', unitPrice: '1.00' }] }],
+      ['create_quote', { contactId: 21, lines: [{ type: 'custom', text: 'Beratung', unitPrice: '1.00' }] }],
+      ['change_invoice_lines', { invoiceId: 3, changes: [{ action: 'add', type: 'custom', text: 'Beratung', unitPrice: '1.00' }] }],
+    ] as const) {
+      const { result, text, writes } = await call(tool, input as never);
+      expect(result.isError, tool).toBe(true);
+      expect(text, tool).toContain('A custom line needs a taxId');
+      expect(writes(), tool).toHaveLength(0);
+    }
+    // An item line keeps the tax of the item.
+    const item = await call('create_invoice', { contactId: 21, lines: [{ type: 'item', itemId: 12 }] });
+    expect(item.result.isError).toBeUndefined();
   });
 
   it('checks the lines before anything is sent', async () => {
@@ -675,6 +707,45 @@ describe('sales documents, contacts, time and searches', () => {
     }
     const plain = await call('list_invoices', {});
     expect(plain.calls.map(entry => `${entry.method} ${entry.path}`)).toEqual(['GET /2.0/kb_invoice']);
+  });
+
+  it('finds every issued invoice not paid yet with status unpaid: pending, partly paid and overdue', async () => {
+    const byStatus: Record<string, unknown[]> = {
+      '8': [{ id: 40, kb_item_status_id: 8 }, { id: 12, kb_item_status_id: 8 }],
+      '16': [{ id: 33, kb_item_status_id: 16 }],
+      '31': [{ id: 50, kb_item_status_id: 31 }],
+    };
+    const invoices = () => {
+      const fake = fakeBexio();
+      const inner = fake.fetchImpl.getMockImplementation()!;
+      fake.fetchImpl.mockImplementation(async (input, init) => {
+        const response = await inner(input, init);
+        if (new URL(String(input)).pathname !== '/2.0/kb_invoice/search') return response;
+        const status = (JSON.parse(String(init?.body)) as Array<{ field: string; value: string }>).find(c => c.field === 'kb_item_status_id')?.value;
+        return Response.json(byStatus[status ?? ''] ?? []);
+      });
+      return fake;
+    };
+    const { result, calls } = await call('list_invoices', { status: 'unpaid', contactId: 21, limit: 3 }, invoices());
+    expect(result.isError).toBeUndefined();
+    const searches = calls.filter(entry => entry.path === '/2.0/kb_invoice/search');
+    expect(searches.map(entry => (entry.body as Array<{ field: string; value: string }>)[0])).toEqual([
+      { field: 'kb_item_status_id', value: '8', criteria: '=' },
+      { field: 'kb_item_status_id', value: '16', criteria: '=' },
+      { field: 'kb_item_status_id', value: '31', criteria: '=' },
+    ]);
+    expect(searches.every(entry => (entry.body as Array<{ field: string }>).some(c => c.field === 'contact_id'))).toBe(true);
+    // Newest first across the statuses, then the page.
+    expect((result.structuredContent as { invoices: Array<{ id: number }> }).invoices.map(i => i.id)).toEqual([50, 40, 33]);
+    const next = await call('list_invoices', { status: 'unpaid', limit: 3, offset: 3 }, invoices());
+    expect((next.result.structuredContent as { invoices: Array<{ id: number }> }).invoices.map(i => i.id)).toEqual([12]);
+    // pending alone is still bexio's pending.
+    const pending = await call('list_invoices', { status: 'pending' }, invoices());
+    expect(pending.calls.filter(entry => entry.path === '/2.0/kb_invoice/search')).toHaveLength(1);
+    // A page beyond what one search can give is refused before anything is sent.
+    const deep = await call('list_invoices', { status: 'unpaid', offset: 1990, limit: 50 }, invoices());
+    expect(deep.result.isError).toBe(true);
+    expect(deep.calls.filter(entry => entry.path === '/2.0/kb_invoice/search')).toHaveLength(0);
   });
 
   it('uploads a file as multipart and refuses a type that does not match the name', async () => {

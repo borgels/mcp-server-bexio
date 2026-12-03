@@ -314,9 +314,43 @@ function documentConditions(input: DocumentListInput, status?: number): Array<Co
   ];
 }
 
+/**
+ * The statuses a status filter of list_invoices finds. `unpaid` is every issued invoice not paid yet: bexio's pending
+ * (8) and partly paid (16) as well as its own unpaid (31). Asked for unpaid invoices, bexio's 31 alone left out the
+ * invoices a person means, an overdue pending invoice among them.
+ */
+export const INVOICE_STATUS_FILTER: Readonly<Record<InvoiceStatusName, readonly number[]>> = {
+  draft: [INVOICE_STATUS.draft],
+  pending: [INVOICE_STATUS.pending],
+  paid: [INVOICE_STATUS.paid],
+  partial: [INVOICE_STATUS.partial],
+  canceled: [INVOICE_STATUS.canceled],
+  unpaid: [INVOICE_STATUS.pending, INVOICE_STATUS.partial, INVOICE_STATUS.unpaid],
+};
+
+/** The most rows one search may give (bexio's largest limit), so the deepest page a filter over several statuses reaches. */
+const MAX_MERGED_ROWS = 2000;
+
 export async function listInvoices(client: UpstreamClient, input: DocumentListInput & { status?: InvoiceStatusName }): Promise<Json> {
-  const status = input.status ? INVOICE_STATUS[input.status] : undefined;
-  return { invoices: await listOrSearch(client, '/2.0/kb_invoice', documentConditions(input, status), input, 'id_desc') };
+  const statuses = input.status ? INVOICE_STATUS_FILTER[input.status] : [undefined];
+  if (statuses.length === 1) {
+    return { invoices: await listOrSearch(client, '/2.0/kb_invoice', documentConditions(input, statuses[0]), input, 'id_desc') };
+  }
+  // One search per status (bexio's search takes one value per condition), each from the start up to the end of the
+  // page asked for; the newest first across them, and then the page.
+  const offset = input.offset ?? 0;
+  const limit = input.limit ?? 50;
+  if (offset + limit > MAX_MERGED_ROWS) {
+    throw new Error(`Refused: with status ${input.status}, offset and limit together may be at most ${MAX_MERGED_ROWS}; narrow the list with from, to or contactId. Nothing was sent.`);
+  }
+  const found = new Map<unknown, Json>();
+  for (const status of statuses) {
+    for (const row of await listOrSearch(client, '/2.0/kb_invoice', documentConditions(input, status), { offset: 0, limit: offset + limit }, 'id_desc')) {
+      found.set(row.id, row);
+    }
+  }
+  const newestFirst = [...found.values()].sort((a, b) => Number(b.id) - Number(a.id));
+  return { invoices: newestFirst.slice(offset, offset + limit) };
 }
 
 export async function getInvoice(client: UpstreamClient, input: { invoiceId: number }): Promise<Json> {

@@ -288,7 +288,7 @@ const position = z.strictObject({
   itemId: id('The item (list_items), for an item line.').optional(),
   unitId: id('The unit (list_settings units).').optional(),
   accountId: id('The revenue account (list_accounts).').optional(),
-  taxId: id('The tax (list_taxes with scope active and types sales_tax).').optional(),
+  taxId: id('The tax (list_taxes with scope active and types sales_tax). Required for a custom line: bexio refuses one without, also on a document exempt from tax (then give a 0% tax). An item line has the tax of the item by default.').optional(),
   discountPercent: percent.optional().describe('Discount in percent.'),
 });
 const lines = z.array(position).min(1).max(150);
@@ -304,7 +304,7 @@ const lineChange = z.strictObject({
   itemId: id('The item (list_items), for an item line.').optional(),
   unitId: id('The unit (list_settings units).').optional(),
   accountId: id('The revenue account (list_accounts).').optional(),
-  taxId: id('The tax (list_taxes with scope active and types sales_tax).').optional(),
+  taxId: id('The tax (list_taxes with scope active and types sales_tax); required when a custom line is added (a 0% tax on a document exempt from tax).').optional(),
   discountPercent: percent.optional().describe('Discount in percent.'),
 });
 /** At most this many line changes in one call. */
@@ -347,6 +347,7 @@ function linesCheck(input: Record<string, unknown>): string | undefined {
     if (line.type !== 'item' && line.itemId !== undefined) return 'Only an item line takes an itemId.';
     if ((line.type === 'custom' || line.type === 'text') && (line.text === undefined || line.text === '')) return 'A custom line and a text line need a text.';
     if (line.type === 'custom' && line.unitPrice === undefined) return 'A custom line needs a unitPrice.';
+    if (line.type === 'custom' && line.taxId === undefined) return 'A custom line needs a taxId (list_taxes with scope active and types sales_tax); bexio refuses a line without one, also when the document is exempt from tax (then a 0% tax).';
     if (line.type === 'text' && (line.unitPrice !== undefined || line.quantity !== undefined)) return 'A text line has no price or quantity.';
   }
   return undefined;
@@ -383,7 +384,7 @@ const documentShape = {
   languageId: id('The language (list_settings languages).').optional(),
   bankAccountId: id('The company bank account shown for payment (list_bank_accounts).').optional(),
   paymentTypeId: id('The payment type (list_settings payment_types).').optional(),
-  taxMode: z.enum(['including', 'excluding', 'exempt']).optional().describe('Whether prices include tax, exclude tax, or are exempt.'),
+  taxMode: z.enum(['including', 'excluding', 'exempt']).optional().describe('including: the prices on the lines include VAT (the total is the sum of the lines); excluding: VAT is added to the prices; exempt: no VAT. Default is the company setting in bexio.'),
   validFrom: dateSchema.optional().describe('Date, YYYY-MM-DD (default today).'),
   apiReference: nullableText(255).describe('Your own reference to another system.'),
   templateSlug: z.string().trim().regex(/^[A-Za-z0-9_-]{1,100}$/).optional().describe('The layout (list_settings document_templates).'),
@@ -615,8 +616,8 @@ export const BEXIO_TOOLS: ToolDefinition[] = [
     name: 'bexio_list_invoices',
     title: 'List invoices (bexio)',
     description:
-      'Sales invoices, newest first, without lines: number, contact, title, dates, status, totals and what is left to pay. Filter by status (draft, pending, paid, partial, canceled, unpaid), contact or date, or search in the title.',
-    inputShape: { status: z.enum(INVOICE_STATUSES).optional().describe('Only this status.'), ...documentListShape },
+      'Sales invoices, newest first, without lines: number, contact, title, dates, status, totals and what is left to pay. Filter by status, contact or date, or search in the title. Status unpaid finds every issued invoice not paid yet (pending, partly paid and overdue); pending, partial and the others find only that status.',
+    inputShape: { status: z.enum(INVOICE_STATUSES).optional().describe('Only this status: draft, pending (issued, nothing paid), partial (partly paid), paid, canceled, or unpaid (pending, partial and overdue together).'), ...documentListShape },
     annotations: READ_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Listed invoices.',
