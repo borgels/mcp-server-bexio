@@ -675,40 +675,12 @@ export async function createContact(client: UpstreamClient, input: ContactInput 
 }
 
 /**
- * The writable fields of a contact (bexio's edit of a contact). bexio checks an edit against what is sent (a house
- * number needs the street in the same edit, and the type, name, user and owner are always required), so every field
- * the contact has is sent again, and only the fields the change gives differ.
+ * bexio's edit of a contact changes only the fields sent, so only the fields the change gives are sent. One rule is
+ * checked against what is sent: a house number or an address addition needs the street in the same edit, so the
+ * contact's street goes with them when the change does not give one. Sending the whole contact again was refused
+ * (HTTP 422) for a contact made through the API, even for a change of the street alone.
  */
-const CONTACT_KEPT = [
-  'nr',
-  'contact_type_id',
-  'name_1',
-  'name_2',
-  'salutation_id',
-  'salutation_form',
-  'title_id',
-  'birthday',
-  'street_name',
-  'house_number',
-  'address_addition',
-  'postcode',
-  'city',
-  'country_id',
-  'mail',
-  'mail_second',
-  'phone_fixed',
-  'phone_fixed_second',
-  'phone_mobile',
-  'fax',
-  'url',
-  'skype_name',
-  'remarks',
-  'language_id',
-  'contact_group_ids',
-  'contact_branch_ids',
-  'user_id',
-  'owner_id',
-];
+const NEEDS_STREET = ['house_number', 'address_addition'];
 
 export async function updateContact(client: UpstreamClient, input: ContactInput & { contactId: number }): Promise<Json> {
   const { contactId, ...fields } = input;
@@ -716,7 +688,9 @@ export async function updateContact(client: UpstreamClient, input: ContactInput 
   const keys = Object.keys(fields)
     .filter(key => (fields as Record<string, unknown>)[key] !== undefined && Object.hasOwn(CONTACT_FIELDS, key))
     .map(key => CONTACT_FIELDS[key as keyof ContactInput]);
-  const body = { ...keptFrom(record, CONTACT_KEPT), ...contactBody(fields) };
+  const changed = contactBody(fields);
+  const needsStreet = !('street_name' in changed) && NEEDS_STREET.some(key => changed[key] !== undefined && changed[key] !== null);
+  const body = needsStreet ? { ...keptFrom(record, ['street_name']), ...changed } : changed;
   const answer = oneRecord(await client.post(idPath('/2.0/contact', contactId, 'contactId'), body), contactId);
   return { before: before(record, keys), contact: answer };
 }

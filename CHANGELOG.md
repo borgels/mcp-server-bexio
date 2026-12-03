@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1
+
+- `update_contact` sends only the fields the change gives again, as 0.1 did. Sending the whole contact again (0.2.0)
+  was refused by bexio with HTTP 422 for a contact made through the API, even for a change of the street alone. A
+  house number or an address addition still takes the contact's street with it when the change gives none, as bexio
+  requires.
+
 ## 0.2.0
 
 Found when a bookkeeper's everyday work was tried through an AI app against a bexio test company.
