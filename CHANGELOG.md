@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.3
+
+- Redaction of answers: only whole secrets and their encoded forms (as they are, URL-encoded, JSON-escaped) are removed
+  from what goes back to the caller: results, their data, error texts, bexio's reason for refusing a change, and the
+  values `resolveChange` gives the host's log. This holds for every secret of an instance: the client secret, the
+  refresh token, the access token bexio gives, a refresh token bexio rotates and the host's pseudonym key. The
+  system's data is otherwise passed on as it came; a result is withheld, bexio's reason dropped or a value left out
+  only when it still holds a whole secret. Pieces of a secret are redacted only in audit records, log lines and
+  construction errors (`SecretRedactor.forRecords`).
+- `SecretRedactor.addDerived`: a value derived from a secret and something that is not secret (base64 of `id:secret`,
+  say) is matched whole only. When a replaced access token is let go (`removeSecret`), the rest is rebuilt as it was
+  added.
+- When one secret contains another, the longer one is replaced first.
+- New `test/gateway-whole-secret.test.ts`.
+
 ## 0.2.2
 
 Found when a bookkeeper's everyday work was tried through an AI app.
