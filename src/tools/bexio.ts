@@ -52,6 +52,7 @@ import {
   ORDER_STATUS,
   QUOTE_STATUS,
 } from '../bexio/resources.js';
+import { agedPayables, agedReceivables, incomeStatement, trialBalance } from '../bexio/reports.js';
 import {
   acceptQuote,
   archiveProject,
@@ -479,6 +480,27 @@ const ME: UpstreamOperation = { access: 'read', method: 'GET', path: '/3.0/users
 const READ = (path: string): UpstreamOperation => ({ access: 'read', method: 'GET', path });
 const SEARCH = (path: string): UpstreamOperation => ({ access: 'read', method: 'POST', path: `${path}/search` });
 const WRITE = (method: 'POST' | 'PUT' | 'DELETE', path: string): UpstreamOperation => ({ access: 'write', method, path });
+
+/** The period of a report: from and to, or a business year. */
+const reportPeriodShape = {
+  from: dateSchema.optional().describe('First date, YYYY-MM-DD (with to).'),
+  to: dateSchema.optional().describe('Last date, YYYY-MM-DD (with from).'),
+  businessYearId: id('A business year (list_settings business_years), instead of from and to.').optional(),
+};
+const REPORT_PERIOD_READS: readonly UpstreamOperation[] = [
+  READ('/3.0/accounting/business_years/{businessYearId}'),
+  READ('/3.0/accounting/journal'),
+  READ('/2.0/accounts'),
+  READ('/3.0/currencies'),
+];
+function reportPeriodCheck(input: Record<string, unknown>): string | undefined {
+  const dates = input.from !== undefined || input.to !== undefined;
+  if (input.businessYearId !== undefined && dates) return 'Give either from and to, or a businessYearId, not both.';
+  if (input.businessYearId === undefined && (input.from === undefined || input.to === undefined)) return 'Give from and to, or a businessYearId.';
+  return period(input);
+}
+/** Today as YYYY-MM-DD (UTC). */
+const today = (): string => new Date().toISOString().slice(0, 10);
 
 const INVOICE_STATUSES = Object.keys(INVOICE_STATUS) as [keyof typeof INVOICE_STATUS, ...Array<keyof typeof INVOICE_STATUS>];
 const QUOTE_STATUSES = Object.keys(QUOTE_STATUS) as [keyof typeof QUOTE_STATUS, ...Array<keyof typeof QUOTE_STATUS>];
@@ -1470,6 +1492,62 @@ export const BEXIO_TOOLS: ToolDefinition[] = [
     upstream: [READ('/3.0/accounting/journal')],
     check: input => period(input),
     handler: async (client, input) => getJournal(client, input),
+  }),
+  defineTool({
+    name: 'bexio_trial_balance',
+    title: 'Trial balance (bexio)',
+    description:
+      'Trial balance (saldobalance, Saldenliste) for a period, computed from the journal: per account with bookings, its number, name, type, debit, credit and balance (debit minus credit), and the totals, in the currency of the general ledger. Give from and to, or a businessYearId (list_settings business_years); a business year need not be a calendar year. Only the bookings in the period are added up, so an opening balance counts only as far as it is booked in the period.',
+    inputShape: reportPeriodShape,
+    annotations: READ_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Computed the trial balance.',
+    upstream: REPORT_PERIOD_READS,
+    check: reportPeriodCheck,
+    handler: async (client, input) => trialBalance(client, input),
+  }),
+  defineTool({
+    name: 'bexio_income_statement',
+    title: 'Income statement (bexio)',
+    description:
+      'Income statement (profit and loss, Erfolgsrechnung) for a period, computed from the journal: per earnings account the net earnings (credit minus debit), per expenditure account the net expenditure (debit minus credit), both totals and the result (earnings minus expenditures; negative is a loss), in the currency of the general ledger. Give from and to, or a businessYearId (list_settings business_years); a business year need not be a calendar year.',
+    inputShape: reportPeriodShape,
+    annotations: READ_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Computed the income statement.',
+    upstream: REPORT_PERIOD_READS,
+    check: reportPeriodCheck,
+    handler: async (client, input) => incomeStatement(client, input),
+  }),
+  defineTool({
+    name: 'bexio_aged_receivables',
+    title: 'Aged receivables (bexio)',
+    description:
+      'What customers owe (debtors ageing): what is still open on issued invoices (pending, partly paid, unpaid) dated on or before asOf, by days past the due date at asOf: notDue, days0to30 (0 is due that day), days31to60, days61to90 and over90. Totals per currency, and per customer (contactId) the 50 largest. The open amount is what bexio shows as open now.',
+    inputShape: {
+      asOf: dateSchema.optional().describe('The date the age is counted at, YYYY-MM-DD (default today).'),
+      contactId: id('Only this customer (a contact).').optional(),
+    },
+    annotations: READ_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Computed the aged receivables.',
+    upstream: [SEARCH('/2.0/kb_invoice'), READ('/3.0/currencies')],
+    handler: async (client, input) => agedReceivables(client, { ...input, asOf: input.asOf ?? today() }),
+  }),
+  defineTool({
+    name: 'bexio_aged_payables',
+    title: 'Aged payables (bexio)',
+    description:
+      'What the company owes suppliers (creditors ageing): what is still open on booked bills from suppliers dated on or before asOf, by days past the due date at asOf: notDue, days0to30 (0 is due that day), days31to60, days61to90 and over90. Totals per currency, and per supplier (by name) the 50 largest. The open amount is what bexio shows as open now. Bank details are never shown.',
+    inputShape: {
+      asOf: dateSchema.optional().describe('The date the age is counted at, YYYY-MM-DD (default today).'),
+      supplierId: id('Only this supplier (a contact).').optional(),
+    },
+    annotations: READ_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Computed the aged payables.',
+    upstream: [READ('/4.0/purchase/bills')],
+    handler: async (client, input) => agedPayables(client, { ...input, asOf: input.asOf ?? today() }),
   }),
   defineTool({
     name: 'bexio_list_manual_entries',
