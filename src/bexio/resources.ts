@@ -18,8 +18,9 @@ import { isRecordId, isUuid } from './values.js';
  *
  * Every answer is cleaned the same way before it is given on: the bank
  * details of a third party (the IBAN or account number of a supplier on a
- * bill or a payment, every `receiver_*` field) and large embedded images are
- * left out, and a record must have the id that was asked for.
+ * bill or a payment, every `receiver_*` field), the full account numbers of
+ * the company's own bank accounts and large embedded images are left out,
+ * and a record must have the id that was asked for.
  */
 
 export type Json = Record<string, unknown>;
@@ -32,8 +33,22 @@ export class UnexpectedAnswerError extends Error {
   }
 }
 
-/** Keys never given on from an answer, at any depth: a third party's bank details, and embedded images. */
-export const HIDDEN_KEYS: ReadonlySet<string> = new Set(['iban', 'account_no', 'logo_base64', 'profile_image']);
+/**
+ * Keys never given on from an answer, at any depth: a third party's bank details, the full account numbers of the
+ * company's own bank accounts (IBAN, QR-IBAN, account number, postal account and ESR participant number), and
+ * embedded images.
+ */
+export const HIDDEN_KEYS: ReadonlySet<string> = new Set([
+  'iban',
+  'account_no',
+  'iban_nr',
+  'qr_invoice_iban',
+  'bank_account_nr',
+  'esr_post_account_no',
+  'esr_besr_id',
+  'logo_base64',
+  'profile_image',
+]);
 
 /**
  * Lists in which an API can report a problem inside a successful answer

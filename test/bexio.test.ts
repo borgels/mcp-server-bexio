@@ -337,13 +337,14 @@ describe('bills from suppliers', () => {
     });
   });
 
-  it('never shows a third party’s bank details, but shows the company’s own bank account', async () => {
+  it('never shows a third party’s bank details, and shows the company’s own bank account without its numbers', async () => {
     const payments = await call('list_bill_payments', { billId: g(2) });
     expect(JSON.stringify(payments.result)).not.toMatch(/CH93|receiver_/);
     const bill = await call('get_bill', { billId: g(3) });
     expect(JSON.stringify(bill.result)).not.toContain('CH93');
     const own = await call('get_bank_account', { bankAccountId: 11 });
-    expect(own.result.structuredContent).toMatchObject({ bankAccount: { iban_nr: 'CH5604835012345678009' } });
+    expect(own.result.structuredContent).toMatchObject({ bankAccount: { id: 11, name: 'Geschäftskonto' } });
+    expect(JSON.stringify(own.result)).not.toMatch(/iban_nr|CH56/);
   });
 });
 
@@ -361,6 +362,32 @@ describe('the chart of accounts, taxes and bank accounts read as a person reads 
     const accounts = (result.structuredContent as { accounts: Array<Record<string, unknown>> }).accounts;
     expect(accounts.map(a => a.account_no)).toEqual(['1020', '3200', undefined]);
     expect(accounts[0]).toMatchObject({ id: 77, name: 'Bank', account_type: 3 });
+  });
+
+  it('never shows the full account numbers of the company’s own bank accounts, in the list or one by one', async () => {
+    const account = {
+      id: 11,
+      name: 'Geschäftskonto',
+      bank_name: 'Beispielbank',
+      currency_id: 1,
+      account_id: 77,
+      type: 'bank',
+      iban_nr: 'CH5604835012345678009',
+      qr_invoice_iban: 'CH4431999123000889012',
+      bank_account_nr: '12-345678-9',
+      esr_post_account_no: '01-162-8',
+      esr_besr_id: '123456',
+    };
+    const fake = fakeBexio({ 'GET /3.0/banking/accounts': [account], 'GET /3.0/banking/accounts/11': account });
+    for (const [tool, input] of [['list_bank_accounts', {}], ['get_bank_account', { bankAccountId: 11 }]] as const) {
+      const { result } = await call(tool, input, fake);
+      expect(result.isError).toBeUndefined();
+      const text = JSON.stringify(result);
+      for (const hidden of ['iban_nr', 'qr_invoice_iban', 'bank_account_nr', 'esr_post_account_no', 'esr_besr_id', 'CH56', 'CH44', '12-345678-9', '01-162-8', '123456']) {
+        expect(text, `${tool}: ${hidden}`).not.toContain(hidden);
+      }
+      expect(text).toContain('Beispielbank');
+    }
   });
 
   it('still never shows an account number anywhere else', async () => {
