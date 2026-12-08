@@ -18,8 +18,9 @@ import { isRecordId, isUuid } from './values.js';
  *
  * Every answer is cleaned the same way before it is given on: the bank
  * details of a third party (the IBAN or account number of a supplier on a
- * bill or a payment, every `receiver_*` field) and large embedded images are
- * left out, and a record must have the id that was asked for.
+ * bill or a payment, every `receiver_*` field), the full account numbers of
+ * the company's own bank accounts and large embedded images are left out,
+ * and a record must have the id that was asked for.
  */
 
 export type Json = Record<string, unknown>;
@@ -32,8 +33,29 @@ export class UnexpectedAnswerError extends Error {
   }
 }
 
-/** Keys never given on from an answer, at any depth: a third party's bank details, and embedded images. */
-export const HIDDEN_KEYS: ReadonlySet<string> = new Set(['iban', 'account_no', 'logo_base64', 'profile_image']);
+/**
+ * Keys never given on from an answer, at any depth: a third party's bank details, the full account numbers of the
+ * company's own bank accounts (IBAN, QR-IBAN, account number, postal account and ESR participant number), the
+ * sender account of a payment (sender IBAN, clearing and bank number), and embedded images. Any other key that names an
+ * IBAN is left out too (see isHiddenKey).
+ */
+export const HIDDEN_KEYS: ReadonlySet<string> = new Set([
+  'iban',
+  'account_no',
+  'iban_nr',
+  'qr_invoice_iban',
+  'bank_account_nr',
+  'esr_post_account_no',
+  'esr_besr_id',
+  'sender_iban',
+  'sender_bc_no',
+  'sender_bank_no',
+  'bank_nr',
+  'bc_nr',
+  'bc_no',
+  'logo_base64',
+  'profile_image',
+]);
 
 /**
  * Lists in which an API can report a problem inside a successful answer
@@ -43,6 +65,11 @@ export const HIDDEN_KEYS: ReadonlySet<string> = new Set(['iban', 'account_no', '
  */
 const VENDOR_MESSAGE_LISTS: ReadonlySet<string> = new Set(['errors', 'warnings', 'failures', 'validationerrors']);
 
+/** Whether a key is never given on: a listed key, anything about a receiver, or any key that names an IBAN. */
+export function isHiddenKey(key: string): boolean {
+  return HIDDEN_KEYS.has(key) || key.startsWith('receiver_') || key.toLowerCase().includes('iban');
+}
+
 /** Clean one value from an answer (see the module comment). Depth-limited. */
 export function clean(value: unknown, depth = 0): unknown {
   if (depth > 30) return null;
@@ -50,7 +77,7 @@ export function clean(value: unknown, depth = 0): unknown {
   if (value && typeof value === 'object') {
     const out: Json = {};
     for (const [key, entry] of Object.entries(value)) {
-      if (HIDDEN_KEYS.has(key) || key.startsWith('receiver_')) continue;
+      if (isHiddenKey(key)) continue;
       if (VENDOR_MESSAGE_LISTS.has(key.toLowerCase())) {
         out[`${key}Count`] = Array.isArray(entry) ? entry.length : 1;
         continue;

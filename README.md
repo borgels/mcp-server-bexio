@@ -57,7 +57,7 @@ A [Model Context Protocol](https://modelcontextprotocol.io) server for [bexio](h
 | `bexio_aged_receivables` / `bexio_aged_payables` | What is open on issued invoices and on booked bills from suppliers at a date, by days past due (not due, 0-30, 31-60, 61-90, over 90), per currency and per customer or supplier. |
 | `bexio_create_manual_entry` *(write)* | Book a manual entry: single, group or compound (the compound lines must balance to the Rappen). |
 | `bexio_list_taxes` | VAT rates, read only. |
-| `bexio_list_bank_accounts` / `bexio_get_bank_account` | The company's own bank accounts, read only. |
+| `bexio_list_bank_accounts` / `bexio_get_bank_account` | The company's own bank accounts, read only; full account numbers (IBAN, QR-IBAN, account number, postal account) left out. |
 | `bexio_list_files` / `bexio_get_file` / `bexio_get_file_usage` | Files in the inbox and where they are used. |
 | `bexio_upload_file` *(write)* | Upload a file (PDF, image, CSV, text, XML, Word or Excel; at most 10 MB) to the inbox, to attach to a bill. |
 
