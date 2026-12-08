@@ -5,6 +5,12 @@
 - The package is not on npm: README and server.json no longer offer `npx`; install from the tarball on the GitHub
   release. `release.yml` attaches the tarball to a release for the tag and skips npm and the MCP Registry until the
   repository variable `NPM_PUBLISH` is `true`.
+- New read-only reports, computed in the server from bexio's own data because the published API has no report
+  endpoint: `bexio_trial_balance` and `bexio_income_statement` add up the journal per account for a period given as
+  `from`/`to` or as a `businessYearId` (a business year need not be a calendar year), in the currency of the general
+  ledger; `bexio_aged_receivables` and `bexio_aged_payables` bucket what is open on issued invoices and booked bills
+  from suppliers by days past due at `asOf` (not due, 0-30, 31-60, 61-90, over 90), per currency and per customer or
+  supplier. Results have a fixed shape with totals only, never the documents.
 
 ## 0.2.3
 

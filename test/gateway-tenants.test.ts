@@ -312,6 +312,10 @@ const SAMPLE_INPUTS: Record<string, GatewayJsonObject> = {
   update_timesheet: { timesheetId: 10, text: 'Planung' },
   list_accounts: {},
   get_journal: { from: '2026-01-01', to: '2026-01-31' },
+  trial_balance: { from: '2026-01-01', to: '2026-12-31' },
+  income_statement: { businessYearId: 7 },
+  aged_receivables: { asOf: '2026-12-08' },
+  aged_payables: { asOf: '2026-12-08' },
   list_manual_entries: {},
   create_manual_entry: { type: 'single', date: '2026-02-01', lines: [{ debitAccountId: 1020, creditAccountId: 3200, amount: '136.00' }] },
   list_taxes: { scope: 'active', types: 'sales_tax' },
@@ -359,6 +363,7 @@ async function catalogFetch(input: string | URL | Request, init?: RequestInit): 
   if (path === '/3.0/files' && method === 'POST') return Response.json([{ id: 13, uuid: g(13), name: 'beleg.pdf' }]);
   if (path === '/3.0/files/13') return Response.json({ id: 13, uuid: g(13), name: 'beleg.pdf' });
   if (path === '/3.0/files/13/usage') return Response.json({ id: 13, ref_class: 'KbBill' });
+  if (path === '/3.0/accounting/business_years/7') return Response.json({ id: 7, start: '2025-07-01', end: '2026-12-31', status: 'open' });
   if (path === '/3.0/banking/accounts/11') return Response.json({ id: 11, name: 'Geschäftskonto' });
   if (path === '/3.0/accounting/manual_entries' && method === 'POST') return Response.json({ id: 41, type: 'manual_single_entry' });
   if (path === '/4.0/purchase/bills' && method === 'POST') return Response.json({ id: g(3), status: 'DRAFT' });
