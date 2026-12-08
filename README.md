@@ -92,19 +92,20 @@ bexio does not restrict API access, and no partnership is needed to start. But b
 
 ## Quick start
 
-Requires Node.js 22 or later, a bexio app and a connected company (see [Access to bexio](#access-to-bexio)).
+Requires Node.js 22 or later, a bexio app and a connected company (see [Access to bexio](#access-to-bexio)). The package is not on npm; install it from the tarball attached to a [GitHub release](https://github.com/borgels/mcp-server-bexio/releases) (replace `0.2.3` with the version you want):
 
 ```bash
-npx mcp-server-bexio
+npm install -g https://github.com/borgels/mcp-server-bexio/releases/download/v0.2.3/mcp-server-bexio-0.2.3.tgz
 ```
 
-Or build from source:
+This puts the `mcp-server-bexio` command (the stdio server) on your PATH. Or build from source:
 
 ```bash
 git clone https://github.com/borgels/mcp-server-bexio.git
 cd mcp-server-bexio
 npm ci
 npm run build
+# the stdio server is then: node dist/transports/stdio.js
 ```
 
 Claude Code:
@@ -113,7 +114,7 @@ Claude Code:
 claude mcp add bexio \
   --env BEXIO_CLIENT_ID=<client id> --env BEXIO_CLIENT_SECRET=<client secret> \
   --env BEXIO_REFRESH_TOKEN_FILE=<path to a file with the refresh token> \
-  -- npx -y mcp-server-bexio
+  -- mcp-server-bexio
 ```
 
 Claude Desktop (`claude_desktop_config.json`), or any client that launches stdio servers:
@@ -122,8 +123,7 @@ Claude Desktop (`claude_desktop_config.json`), or any client that launches stdio
 {
   "mcpServers": {
     "bexio": {
-      "command": "npx",
-      "args": ["-y", "mcp-server-bexio"],
+      "command": "mcp-server-bexio",
       "env": {
         "BEXIO_CLIENT_ID": "<client id>",
         "BEXIO_CLIENT_SECRET": "<client secret>",
@@ -133,6 +133,8 @@ Claude Desktop (`claude_desktop_config.json`), or any client that launches stdio
   }
 }
 ```
+
+From a source checkout, use `"command": "node"` with `"args": ["/path/to/mcp-server-bexio/dist/transports/stdio.js"]` instead.
 
 ### Docker and HTTP
 
@@ -285,11 +287,9 @@ Project layout:
 
 ## Releasing
 
-1. Bump the version in `package.json`, `server.json` (`version` and the npm package `version`) and `src/version.ts`; tests and CI check that they agree. Update `CHANGELOG.md`. Merge.
+1. Bump the version in `package.json`, `server.json` (`version`) and `src/version.ts`; tests and CI check that they agree. Update `CHANGELOG.md`. Merge.
 2. Tag the merged commit and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
-3. `release.yml` tests, packs and publishes the tarball to npm through trusted publishing, then publishes `server.json` to the MCP Registry. `publish.yml` pushes the `vX.Y.Z` image.
-
-The first version of a new package is published by hand; see the header of `.github/workflows/release.yml` (and [docs/NEW-SERVER.md](docs/NEW-SERVER.md)).
+3. `release.yml` tests and packs the tarball and attaches it to a GitHub release for the tag; `publish.yml` pushes the `vX.Y.Z` image. Publishing to npm and the MCP Registry is off until the package is on npm; the header of `.github/workflows/release.yml` says how to turn it on.
 
 ## License
 
