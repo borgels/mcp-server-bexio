@@ -390,6 +390,22 @@ describe('the chart of accounts, taxes and bank accounts read as a person reads 
     }
   });
 
+  it('never shows the sender account of a payment (the company’s own IBAN, clearing or bank number)', async () => {
+    const fake = fakeBexio({
+      'GET /4.0/purchase/outgoing-payments': {
+        data: [{ id: g(40), payment_type: 'IBAN', amount: 10, sender_bank_account_id: 11, sender_iban: 'CH5604835012345678009', sender_bc_no: '4835', sender_bank_no: '0483', sender_name: 'Beispiel GmbH', some_other_IBAN_field: 'CH4431999123000889012' }],
+        paging: { page: 1 },
+      },
+    });
+    const { result } = await call('list_bill_payments', { billId: g(2) }, fake);
+    expect(result.isError).toBeUndefined();
+    const text = JSON.stringify(result);
+    for (const hidden of ['sender_iban', 'sender_bc_no', 'sender_bank_no', 'some_other_IBAN_field', 'CH56', 'CH44', '4835', '0483']) {
+      expect(text, hidden).not.toContain(hidden);
+    }
+    expect(text).toContain('sender_bank_account_id');
+  });
+
   it('still never shows an account number anywhere else', async () => {
     const fake = fakeBexio({ 'GET /3.0/banking/accounts': [{ id: 11, name: 'Geschäftskonto', account_no: '25010367101Y', account_id: 77, type: 'bank' }] });
     const { result } = await call('list_bank_accounts', {}, fake);

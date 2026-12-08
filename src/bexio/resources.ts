@@ -35,8 +35,9 @@ export class UnexpectedAnswerError extends Error {
 
 /**
  * Keys never given on from an answer, at any depth: a third party's bank details, the full account numbers of the
- * company's own bank accounts (IBAN, QR-IBAN, account number, postal account and ESR participant number), and
- * embedded images.
+ * company's own bank accounts (IBAN, QR-IBAN, account number, postal account and ESR participant number), the
+ * sender account of a payment (sender IBAN, clearing and bank number), and embedded images. Any other key that names an
+ * IBAN is left out too (see isHiddenKey).
  */
 export const HIDDEN_KEYS: ReadonlySet<string> = new Set([
   'iban',
@@ -46,6 +47,12 @@ export const HIDDEN_KEYS: ReadonlySet<string> = new Set([
   'bank_account_nr',
   'esr_post_account_no',
   'esr_besr_id',
+  'sender_iban',
+  'sender_bc_no',
+  'sender_bank_no',
+  'bank_nr',
+  'bc_nr',
+  'bc_no',
   'logo_base64',
   'profile_image',
 ]);
@@ -58,6 +65,11 @@ export const HIDDEN_KEYS: ReadonlySet<string> = new Set([
  */
 const VENDOR_MESSAGE_LISTS: ReadonlySet<string> = new Set(['errors', 'warnings', 'failures', 'validationerrors']);
 
+/** Whether a key is never given on: a listed key, anything about a receiver, or any key that names an IBAN. */
+export function isHiddenKey(key: string): boolean {
+  return HIDDEN_KEYS.has(key) || key.startsWith('receiver_') || key.toLowerCase().includes('iban');
+}
+
 /** Clean one value from an answer (see the module comment). Depth-limited. */
 export function clean(value: unknown, depth = 0): unknown {
   if (depth > 30) return null;
@@ -65,7 +77,7 @@ export function clean(value: unknown, depth = 0): unknown {
   if (value && typeof value === 'object') {
     const out: Json = {};
     for (const [key, entry] of Object.entries(value)) {
-      if (HIDDEN_KEYS.has(key) || key.startsWith('receiver_')) continue;
+      if (isHiddenKey(key)) continue;
       if (VENDOR_MESSAGE_LISTS.has(key.toLowerCase())) {
         out[`${key}Count`] = Array.isArray(entry) ? entry.length : 1;
         continue;

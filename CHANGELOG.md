@@ -13,7 +13,9 @@
   supplier. Results have a fixed shape with totals only, never the documents.
 - `bexio_list_bank_accounts` and `bexio_get_bank_account` no longer give the full account numbers of the company's
   own bank accounts (`iban_nr`, `qr_invoice_iban`, `bank_account_nr`, `esr_post_account_no`, `esr_besr_id`), as the
-  tool description said. They are left out of every answer, at any depth.
+  tool description said. They are left out of every answer, at any depth. So is the sender account of a payment
+  (`sender_iban`, `sender_bc_no`, `sender_bank_no`, as in `bexio_list_bill_payments`) and any other key that names an
+  IBAN.
 
 ## 0.2.3
 
