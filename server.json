@@ -8,54 +8,5 @@
     "source": "github"
   },
   "version": "0.2.3",
-  "packages": [
-    {
-      "registryType": "npm",
-      "registryBaseUrl": "https://registry.npmjs.org",
-      "identifier": "mcp-server-bexio",
-      "version": "0.2.3",
-      "runtimeHint": "npx",
-      "transport": {
-        "type": "stdio"
-      },
-      "environmentVariables": [
-        {
-          "name": "BEXIO_CLIENT_ID",
-          "description": "Client id of the bexio app (OAuth 2.0 / OpenID Connect).",
-          "isRequired": true
-        },
-        {
-          "name": "BEXIO_CLIENT_SECRET",
-          "description": "Client secret of the bexio app.",
-          "isRequired": true,
-          "isSecret": true
-        },
-        {
-          "name": "BEXIO_REFRESH_TOKEN",
-          "description": "Refresh token from connecting the company. bexio replaces it at every renewal.",
-          "isSecret": true
-        },
-        {
-          "name": "BEXIO_REFRESH_TOKEN_FILE",
-          "description": "File that holds the refresh token; the server writes each new one back to it.",
-          "format": "filepath"
-        },
-        {
-          "name": "BEXIO_ENABLE_WRITES",
-          "description": "Enable the write tools.",
-          "format": "boolean",
-          "default": "false"
-        },
-        {
-          "name": "BEXIO_DISABLED_TOOLS",
-          "description": "Comma-separated tool names to disable."
-        },
-        {
-          "name": "BEXIO_AUDIT_LOG",
-          "description": "Path of the JSONL audit log. Write tools refuse to run if it cannot be written.",
-          "format": "filepath"
-        }
-      ]
-    }
-  ]
+  "websiteUrl": "https://github.com/borgels/mcp-server-bexio#quick-start"
 }
