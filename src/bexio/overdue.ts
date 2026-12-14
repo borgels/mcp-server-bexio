@@ -1,6 +1,6 @@
 import { BexioHttpError } from '../errors.js';
 import type { UpstreamClient } from './client.js';
-import { idPath, oneRecord, rows, type Json } from './resources.js';
+import { idPath, oneRecord, rows, type Condition, type Json } from './resources.js';
 import { daysBetween, isIsoDate, isRecordId } from './values.js';
 
 /**
@@ -9,12 +9,15 @@ import { daysBetween, isIsoDate, isRecordId } from './values.js';
  *
  * From bexio (https://docs.bexio.com):
  * - The open invoices are those with kb_item_status_id pending (8), partly paid (16) or unpaid (31), searched with
- *   `POST /2.0/kb_invoice/search`, one search per status, due (`is_valid_to`) before today. What is left to pay is
+ *   `POST /2.0/kb_invoice/search`, one search per status, due (`is_valid_to`) before today, and one for the unpaid
+ *   invoices without a due date. What is left to pay is
  *   `total_remaining_payments`: payments and credit notes are taken off by bexio.
  * - An invoice has no amount in the company's base currency, only `currency_id`. The base currency is the one of the
  *   general ledger (`base_currency_id` on the journal, `GET /3.0/accounting/journal`; issuing an invoice books it
  *   there); an invoice in another currency is counted in notInBaseCurrency and left out of every sum, never converted.
- * - The customer is the invoice's contact (`contact_id`), given as customerId; its name is read for the customers
+ * - The customer is the invoice's contact (`contact_id`), given as customerId (the form's string id, not
+ *   customerNumber: a contact's `nr` in bexio is free text that need not be a number, and the other tools take the
+ *   contact id); its name is read for the customers
  *   listed only (`GET /2.0/contact/{id}`: the company name, or a person's first and last name).
  *
  * Only sums per customer and the oldest due date leave here: no invoice, line, text, address or e-mail.
@@ -212,23 +215,39 @@ async function baseCurrency(client: UpstreamClient): Promise<{ id: number | unde
   return { id, code };
 }
 
-/** The open invoices due before today, per status, up to OVERDUE_PAGES pages each. */
+/** One page-by-page search of open invoices: one status with a condition on the due date. */
+type InvoiceSearch = { status: number; due: Condition };
+
+/**
+ * The open invoices due before today, per status, up to OVERDUE_PAGES pages each, and the unpaid ones without a due
+ * date (`is_valid_to` is_null), which count in ageUnknown. Should bexio refuse that last search, the answer says
+ * complete: false instead of failing.
+ */
 async function overdueInvoices(client: UpstreamClient, today: string): Promise<{ invoices: Json[]; complete: boolean }> {
   const invoices: Json[] = [];
   let complete = true;
-  for (const status of OVERDUE_STATUSES) {
-    const conditions = [
-      { field: 'kb_item_status_id', value: String(status), criteria: '=' as const },
-      { field: 'is_valid_to', value: dayBefore(today), criteria: '<=' as const },
-    ];
-    for (let page = 0; ; page += 1) {
-      const found = rows(await client.search('/2.0/kb_invoice/search', conditions, { limit: OVERDUE_PAGE_SIZE, offset: page * OVERDUE_PAGE_SIZE, order_by: 'id' }));
-      invoices.push(...found);
-      if (found.length < OVERDUE_PAGE_SIZE) break;
-      if (page + 1 >= OVERDUE_PAGES) {
-        complete = false;
-        break;
+  const searches: InvoiceSearch[] = [
+    ...OVERDUE_STATUSES.map(status => ({ status, due: { field: 'is_valid_to', value: dayBefore(today), criteria: '<=' as const } })),
+    { status: 31, due: { field: 'is_valid_to', value: '', criteria: 'is_null' as const } },
+  ];
+  for (const search of searches) {
+    const conditions: Condition[] = [{ field: 'kb_item_status_id', value: String(search.status), criteria: '=' }, search.due];
+    try {
+      for (let page = 0; ; page += 1) {
+        const found = rows(await client.search('/2.0/kb_invoice/search', conditions, { limit: OVERDUE_PAGE_SIZE, offset: page * OVERDUE_PAGE_SIZE, order_by: 'id' }));
+        invoices.push(...found);
+        if (found.length < OVERDUE_PAGE_SIZE) break;
+        if (page + 1 >= OVERDUE_PAGES) {
+          complete = false;
+          break;
+        }
       }
+    } catch (error) {
+      if (search.due.criteria === 'is_null' && error instanceof BexioHttpError && (error.status === 400 || error.status === 422)) {
+        complete = false;
+        continue;
+      }
+      throw error;
     }
   }
   return { invoices, complete };

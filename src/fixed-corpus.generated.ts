@@ -1120,6 +1120,7 @@ export const FIXED_CORPUS: readonly string[] = [
   "invoice",
   "invoiceId",
   "invoiced",
+  "is_null",
   "is_optional",
   "is_valid_from",
   "is_valid_to",

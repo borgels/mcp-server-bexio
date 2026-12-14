@@ -74,7 +74,7 @@ const OPEN: Record<string, unknown[]> = {
   ],
 };
 
-function fakeBexio(open: Record<string, unknown[]> = OPEN, journal: unknown[] = JOURNAL) {
+function fakeBexio(open: Record<string, unknown[]> = OPEN, journal: unknown[] = JOURNAL, refuseNull = false) {
   const calls: Call[] = [];
   const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input));
@@ -83,8 +83,17 @@ function fakeBexio(open: Record<string, unknown[]> = OPEN, journal: unknown[] = 
     const query = Object.fromEntries(url.searchParams.entries());
     calls.push({ method, path: url.pathname, query, body });
     if (method === 'POST' && url.pathname === '/2.0/kb_invoice/search') {
-      const status = (body as Array<{ field: string; value: string }>).find(entry => entry.field === 'kb_item_status_id')?.value ?? '';
-      const all = open[status] ?? [];
+      const conditions = body as Array<{ field: string; value: string; criteria: string }>;
+      const status = conditions.find(entry => entry.field === 'kb_item_status_id')?.value ?? '';
+      const due = conditions.find(entry => entry.field === 'is_valid_to');
+      if (due?.criteria === 'is_null' && refuseNull) return Response.json({ error_code: 400, message: 'Bad criteria' }, { status: 400 });
+      // As bexio does: the due date condition filters (is_null: no due date; <=: due on or before the value).
+      const all = (open[status] ?? []).filter(row => {
+        const date = (row as { is_valid_to: string | null }).is_valid_to;
+        if (due?.criteria === 'is_null') return date === null;
+        if (due?.criteria === '<=') return date !== null && date <= due.value;
+        return true;
+      });
       const offset = Number(query.offset ?? 0);
       return Response.json(all.slice(offset, offset + Number(query.limit ?? 2000)));
     }
@@ -171,8 +180,10 @@ describe('overdue_by_customer', () => {
     // Only reads: searches of the open statuses, due before today.
     expect(calls.filter(c => c.method !== 'GET').every(c => c.path === '/2.0/kb_invoice/search')).toBe(true);
     const searches = calls.filter(c => c.path === '/2.0/kb_invoice/search');
-    expect(searches.map(c => (c.body as Array<{ field: string; value: string }>)[0]!.value)).toEqual(['8', '16', '31']);
-    for (const search of searches) {
+    expect(searches.map(c => (c.body as Array<{ field: string; value: string }>)[0]!.value)).toEqual(['8', '16', '31', '31']);
+    // The unpaid invoices without a due date are searched for on their own.
+    expect(searches.at(-1)!.body).toContainEqual({ field: 'is_valid_to', value: '', criteria: 'is_null' });
+    for (const search of searches.slice(0, 3)) {
       expect(search.body).toContainEqual({ field: 'is_valid_to', value: '2026-12-13', criteria: '<=' });
     }
   });
@@ -209,6 +220,13 @@ describe('overdue_by_customer', () => {
   it('says nothing is in the base currency when the ledger does not tell it', async () => {
     const { result } = await call({}, fakeBexio({ '8': [inv(101, 8, 21, '2026-12-01', '500.00')] }, []));
     expect(result.structuredContent).toMatchObject({ currency: null, notInBaseCurrency: 1, totals: { overdueRemainder: 0, invoiceCount: 0, customerCount: 0 } });
+    expect(validate(result.structuredContent)).toBe(true);
+  });
+
+  it('says complete: false, and does not fail, when bexio refuses the search for invoices without a due date', async () => {
+    const { result } = await call({}, fakeBexio({ '8': [inv(101, 8, 21, '2026-12-01', '500.00')] }, JOURNAL, true));
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toMatchObject({ complete: false, totals: { overdueRemainder: 500, invoiceCount: 1, customerCount: 1 } });
     expect(validate(result.structuredContent)).toBe(true);
   });
 

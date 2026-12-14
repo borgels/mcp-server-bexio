@@ -147,7 +147,7 @@ function paging(input: PageInput): Record<string, QueryValue> {
 }
 
 /** One search condition: a fixed field name, a validated value and a criterion. */
-export type Condition = { field: string; value: string; criteria: '=' | 'like' | '>=' | '<=' | 'in' };
+export type Condition = { field: string; value: string; criteria: '=' | 'like' | '>=' | '<=' | 'in' | 'is_null' };
 
 /** A list in API 2.0: a search when there are conditions, else the plain list. */
 async function listOrSearch(
