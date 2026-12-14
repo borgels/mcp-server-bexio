@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
+
+- New read-only `bexio_overdue_by_customer` ("Who owes us money?"), with an `outputSchema` and its answer as
+  `structuredContent` (to MCP clients and through `./gateway`, where tool definitions and the catalog now carry
+  `outputSchema` for the tools that have one). The open issued invoices (pending, partly paid, unpaid) due before
+  today in Switzerland, with what is left to pay (`total_remaining_payments`), summed per customer (`customerId`, the
+  contact id, and the contact's name) and by age since each invoice's own due date (1-30, 31-60, 61-90, over 90 days),
+  largest first, at most `limit` (default 10, at most 50) customers; totals cover all. The sums are in the base
+  currency (the currency of the general ledger, from the journal), added up in whole Rappen; an invoice in another
+  currency is counted in `notInBaseCurrency` and left out, never converted. Unpaid invoices without a due date are
+  searched for on their own (`is_valid_to` is_null) and counted in `ageUnknown`. `complete` is false past 5 pages of
+  2000 per status, when a remainder cannot be read, or when bexio refuses the search for invoices without a due date. No invoice numbers, lines, texts, addresses or e-mails.
 
 - The package is not on npm: README and server.json no longer offer `npx`; install from the tarball on the GitHub
   release. `release.yml` attaches the tarball to a release for the tag and skips npm and the MCP Registry until the
