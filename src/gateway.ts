@@ -79,6 +79,11 @@ export interface GatewayToolDefinition {
   riskLevel: GatewayRiskLevel;
   enabledByDefault: boolean;
   inputSchema: GatewayJsonObject;
+  /**
+   * Only for a tool whose answer this server composes itself (overdue_by_customer): the fixed form of the answer.
+   * A successful call returns its data as `structuredContent` in this form, so a host can check each answer against it.
+   */
+  outputSchema?: GatewayJsonObject;
 }
 
 /**
@@ -120,6 +125,8 @@ export interface GatewayToolCatalogEntry {
   readonly riskLevel: GatewayRiskLevel;
   readonly enabledByDefault: boolean;
   readonly inputSchema: { readonly [key: string]: GatewayReadonlyJsonValue };
+  /** The fixed form of the answer, for the tools that have one (see GatewayToolDefinition). */
+  readonly outputSchema?: { readonly [key: string]: GatewayReadonlyJsonValue };
   readonly upstream: readonly GatewayUpstreamOperation[];
   /**
    * True when the tool can read more than its name says (anything in the
@@ -179,6 +186,12 @@ function toGatewayJsonSchema(tool: ToolDefinition): GatewayJsonObject {
   return schema as GatewayJsonObject;
 }
 
+/** JSON Schema of a tool's fixed answer, from its zod schema (all objects closed: additionalProperties false). */
+function toOutputJsonSchema(schema: z.ZodObject): GatewayJsonObject {
+  const { $schema: _ignored, ...json } = z.toJSONSchema(schema, { io: 'output' }) as Record<string, unknown>;
+  return json as GatewayJsonObject;
+}
+
 function stripPrefix(name: string): string {
   return name.startsWith(TOOL_PREFIX) ? name.slice(TOOL_PREFIX.length) : name;
 }
@@ -191,6 +204,7 @@ function toGatewayDefinition(tool: ToolDefinition): GatewayToolDefinition {
     riskLevel: tool.annotations.readOnlyHint ? 'read' : tool.annotations.destructiveHint ? 'destructive' : 'write',
     enabledByDefault: tool.annotations.readOnlyHint,
     inputSchema: toGatewayJsonSchema(tool),
+    ...(tool.outputSchema ? { outputSchema: toOutputJsonSchema(tool.outputSchema) } : {}),
   };
 }
 

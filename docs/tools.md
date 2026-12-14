@@ -51,6 +51,7 @@ Every tool the server offers, and the rules every change follows. The write tool
 | `bexio_list_accounts` | The chart of accounts, read only. |
 | `bexio_get_journal` / `bexio_list_manual_entries` | The journal for a period or an account; the manual entries. |
 | `bexio_trial_balance` / `bexio_income_statement` | Trial balance (debit, credit and balance per account) and income statement (earnings, expenditures and result) for a period given as dates or as a business year, computed from the journal in the currency of the general ledger. |
+| `bexio_overdue_by_customer` | Who owes us money: the issued invoices past their due date today, summed per customer in the base currency (the currency of the general ledger), by age (1-30, 31-60, 61-90, over 90 days) and with the oldest due date. A fixed answer (`outputSchema`, `structuredContent`); invoices in another currency are counted, not converted. |
 | `bexio_aged_receivables` / `bexio_aged_payables` | What is open on issued invoices and on booked bills from suppliers at a date, by days past due (not due, 0-30, 31-60, 61-90, over 90), per currency and per customer or supplier. |
 | `bexio_create_manual_entry` *(write)* | Book a manual entry: single, group or compound (the compound lines must balance to the Rappen). |
 | `bexio_list_taxes` | VAT rates, read only. |

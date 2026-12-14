@@ -316,6 +316,7 @@ const SAMPLE_INPUTS: Record<string, GatewayJsonObject> = {
   income_statement: { businessYearId: 7 },
   aged_receivables: { asOf: '2026-12-08' },
   aged_payables: { asOf: '2026-12-08' },
+  overdue_by_customer: { limit: 5 },
   list_manual_entries: {},
   create_manual_entry: { type: 'single', date: '2026-02-01', lines: [{ debitAccountId: 1020, creditAccountId: 3200, amount: '136.00' }] },
   list_taxes: { scope: 'active', types: 'sales_tax' },
