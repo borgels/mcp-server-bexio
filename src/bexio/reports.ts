@@ -1,5 +1,6 @@
 import type { QueryValue, UpstreamClient } from './client.js';
 import { idPath, oneRecord, pagedRows, rows, type Json } from './resources.js';
+import { todayInSwitzerland } from './overdue.js';
 import { daysBetween, fromRappen, isIsoDate, isRecordId } from './values.js';
 
 /**
@@ -10,7 +11,8 @@ import { daysBetween, fromRappen, isIsoDate, isRecordId } from './values.js';
  * - The trial balance and the income statement add up the bookings of the journal (`GET /3.0/accounting/journal`,
  *   from/to) per account of the chart of accounts (`GET /2.0/accounts`), in the currency of the general ledger
  *   (`base_currency_amount`). A period is given as dates or as a business year (`GET /3.0/accounting/business_years/{id}`),
- *   which need not be a calendar year.
+ *   which need not be a calendar year. Without either, it is the business year that holds today in Switzerland
+ *   (`GET /3.0/accounting/business_years`), or the calendar year until today when bexio has no such business year.
  * - The ageing lists bucket what is still open on issued invoices (`total_remaining_payments`, due `is_valid_to`) and
  *   on booked bills from suppliers (`pending_amount`, `due_date`) by days past due at a date.
  *
@@ -106,8 +108,20 @@ export async function resolvePeriod(client: UpstreamClient, input: PeriodInput):
     if (!from || !to || daysBetween(from, to) < 0) throw new Error('bexio answered without the dates of the business year. Nothing in the answer was used.');
     return { from, to, businessYearId: input.businessYearId };
   }
-  if (!input.from || !input.to) throw new Error('Give from and to, or a businessYearId.');
+  if (input.from === undefined && input.to === undefined) return currentPeriod(client);
+  if (!input.from || !input.to) throw new Error('Give both from and to.');
   return { from: input.from, to: input.to };
+}
+
+/** The business year that holds today in Switzerland, or the calendar year until today when bexio has none that does. */
+async function currentPeriod(client: UpstreamClient, today = todayInSwitzerland()): Promise<Period> {
+  for (const year of await allRows(client, '/3.0/accounting/business_years', {}, 1000, 'business years')) {
+    const id = idOf(year.id);
+    const from = dateOf(year.start);
+    const to = dateOf(year.end);
+    if (id !== undefined && from && to && from <= today && today <= to) return { from, to, businessYearId: id };
+  }
+  return { from: `${today.slice(0, 4)}-01-01`, to: today };
 }
 
 // ---------------------------------------------------------------------------

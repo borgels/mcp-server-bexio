@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.1
+
+- `bexio_trial_balance` and `bexio_income_statement` no longer fail when they are called without a period. They then
+  take the business year that holds today in Switzerland (`GET /3.0/accounting/business_years`), or the calendar year
+  until today when bexio has no such business year, and the answer's `period` says which. Before, a call without
+  `from`/`to` or `businessYearId` was refused, although the tool's input schema requires neither. A half period (only
+  `from` or only `to`) is still refused.
+
 ## 0.3.0
 
 - New read-only `bexio_overdue_by_customer` ("Who owes us money?"), with an `outputSchema` and its answer as

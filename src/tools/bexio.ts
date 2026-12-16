@@ -494,6 +494,7 @@ const reportPeriodShape = {
   businessYearId: id('A business year (list_settings business_years), instead of from and to.').optional(),
 };
 const REPORT_PERIOD_READS: readonly UpstreamOperation[] = [
+  READ('/3.0/accounting/business_years'),
   READ('/3.0/accounting/business_years/{businessYearId}'),
   READ('/3.0/accounting/journal'),
   READ('/2.0/accounts'),
@@ -502,7 +503,7 @@ const REPORT_PERIOD_READS: readonly UpstreamOperation[] = [
 function reportPeriodCheck(input: Record<string, unknown>): string | undefined {
   const dates = input.from !== undefined || input.to !== undefined;
   if (input.businessYearId !== undefined && dates) return 'Give either from and to, or a businessYearId, not both.';
-  if (input.businessYearId === undefined && (input.from === undefined || input.to === undefined)) return 'Give from and to, or a businessYearId.';
+  if (input.businessYearId === undefined && (input.from === undefined) !== (input.to === undefined)) return 'Give both from and to.';
   return period(input);
 }
 /** Today as YYYY-MM-DD (UTC). */
@@ -1549,7 +1550,7 @@ export const BEXIO_TOOLS: ToolDefinition[] = [
     name: 'bexio_trial_balance',
     title: 'Trial balance (bexio)',
     description:
-      'Trial balance (saldobalance, Saldenliste) for a period, computed from the journal: per account with bookings, its number, name, type, debit, credit and balance (debit minus credit), and the totals, in the currency of the general ledger. Give from and to, or a businessYearId (list_settings business_years); a business year need not be a calendar year. Only the bookings in the period are added up, so an opening balance counts only as far as it is booked in the period.',
+      'Trial balance (saldobalance, Saldenliste) for a period, computed from the journal: per account with bookings, its number, name, type, debit, credit and balance (debit minus credit), and the totals, in the currency of the general ledger. Give from and to, or a businessYearId (list_settings business_years); a business year need not be a calendar year. Without either, the current business year (the one that holds today), or the calendar year until today when bexio has none; the answer gives the period used. Only the bookings in the period are added up, so an opening balance counts only as far as it is booked in the period.',
     inputShape: reportPeriodShape,
     annotations: READ_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
@@ -1562,7 +1563,7 @@ export const BEXIO_TOOLS: ToolDefinition[] = [
     name: 'bexio_income_statement',
     title: 'Income statement (bexio)',
     description:
-      'Income statement (profit and loss, Erfolgsrechnung) for a period, computed from the journal: per earnings account the net earnings (credit minus debit), per expenditure account the net expenditure (debit minus credit), both totals and the result (earnings minus expenditures; negative is a loss), in the currency of the general ledger. Give from and to, or a businessYearId (list_settings business_years); a business year need not be a calendar year.',
+      'Income statement (profit and loss, Erfolgsrechnung) for a period, computed from the journal: per earnings account the net earnings (credit minus debit), per expenditure account the net expenditure (debit minus credit), both totals and the result (earnings minus expenditures; negative is a loss), in the currency of the general ledger. Give from and to, or a businessYearId (list_settings business_years); a business year need not be a calendar year. Without either, the current business year (the one that holds today), or the calendar year until today when bexio has none; the answer gives the period used.',
     inputShape: reportPeriodShape,
     annotations: READ_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
