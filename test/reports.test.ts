@@ -153,16 +153,49 @@ describe('trial balance', () => {
     });
   });
 
-  it('takes explicit dates, and refuses a period that is missing, reversed or given twice, without asking bexio', async () => {
+  it('takes explicit dates, and refuses a period that is half given, reversed or given twice, without asking bexio', async () => {
     const dated = await call('trial_balance', { from: '2026-01-01', to: '2026-06-30' });
     expect(dated.result.isError).toBeUndefined();
     expect(dated.calls.find(c => c.path === '/3.0/accounting/journal')!.query).toMatchObject({ from: '2026-01-01', to: '2026-06-30' });
     expect(dated.calls.some(c => c.path.startsWith('/3.0/accounting/business_years'))).toBe(false);
-    const wrong: GatewayJsonObject[] = [{}, { from: '2026-01-01' }, { from: '2026-06-30', to: '2026-01-01' }, { from: '2026-01-01', to: '2026-06-30', businessYearId: 7 }];
+    const wrong: GatewayJsonObject[] = [{ from: '2026-01-01' }, { to: '2026-06-30' }, { from: '2026-06-30', to: '2026-01-01' }, { from: '2026-01-01', to: '2026-06-30', businessYearId: 7 }];
     for (const input of wrong) {
       const refused = await call('trial_balance', input);
       expect(refused.result.isError, JSON.stringify(input)).toBe(true);
       expect(refused.calls.filter(c => c.path !== '/3.0/users/me')).toEqual([]);
+    }
+  });
+
+  it('without a period, takes the business year that holds today in Switzerland', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-31T23:30:00Z')); // 1 January 2027 in Switzerland
+    try {
+      const years = [
+        { id: 6, start: '2025-07-01', end: '2026-12-31', status: 'closed' },
+        { id: 8, start: '2027-01-01', end: '2027-12-31', status: 'open' },
+      ];
+      for (const name of ['trial_balance', 'income_statement']) {
+        const { result, calls } = await call(name, {}, fakeBexio({ 'GET /3.0/accounting/business_years': years }));
+        expect(result.isError, name).toBeUndefined();
+        expect(calls.find(c => c.path === '/3.0/accounting/journal')!.query).toMatchObject({ from: '2027-01-01', to: '2027-12-31' });
+        const report = Object.values(result.structuredContent as Record<string, { period: unknown }>)[0]!;
+        expect(report.period).toEqual({ from: '2027-01-01', to: '2027-12-31', businessYearId: 8 });
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('without a period and without a business year holding today, takes the calendar year until today', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-16T12:00:00Z'));
+    try {
+      const { result, calls } = await call('trial_balance', {}, fakeBexio({ 'GET /3.0/accounting/business_years': [{ id: 6, start: '2025-01-01', end: '2025-12-31' }] }));
+      expect(result.isError).toBeUndefined();
+      expect(calls.find(c => c.path === '/3.0/accounting/journal')!.query).toMatchObject({ from: '2026-01-01', to: '2026-12-16' });
+      expect((result.structuredContent as { trialBalance: { period: unknown } }).trialBalance.period).toEqual({ from: '2026-01-01', to: '2026-12-16' });
+    } finally {
+      vi.useRealTimers();
     }
   });
 
